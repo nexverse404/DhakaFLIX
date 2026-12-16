@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DhakaFLIX</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #0e0e0f;
+        color: #e5e5e5;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        text-align: center;
+      }
+      .logo {
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+      }
+      .logo span {
+        color: #e50914;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid rgba(255, 255, 255, 0.15);
+        border-top-color: #e50914;
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      p {
+        margin: 0;
+        font-size: 13px;
+        color: #a3a3a3;
+        max-width: 420px;
+        line-height: 1.5;
+      }
+      #status.error {
+        color: #fca5a5;
+        font-weight: 600;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="logo">DHAKA<span>FLIX</span></div>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="status">Starting the local DhakaFLIX server…</p>
+      <p>
+        If this screen stays open, install Node.js on this PC and start
+        DhakaFLIX again.
+      </p>
+    </main>
+  </body>
+</html>

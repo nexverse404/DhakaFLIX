@@ -47,3 +47,12 @@ next-env.d.ts
 
 .vercel
 .env*
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
+
+# Tauri desktop build
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/next-server/*
+!/src-tauri/next-server/.gitkeep
