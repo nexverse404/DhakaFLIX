@@ -5,21 +5,17 @@ import Link from "next/link";
 import { Star, Info } from "lucide-react";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
-import { VlcIcon } from "@/components/vlc-icon";
 
 interface MovieGridCardProps {
   movie: CatalogMovie;
-  onPlayVlc?: (streamUrl: string, title: string) => void;
   onSelectMovie?: (movie: CatalogMovie) => void;
 }
 
-export function MovieGridCard({ movie, onSelectMovie, onPlayVlc }: MovieGridCardProps) {
+export function MovieGridCard({ movie, onSelectMovie }: MovieGridCardProps) {
   const [imgError, setImgError] = useState(false);
   const [fallbackAttempted, setFallbackAttempted] = useState(false);
 
   const showPlaceholder = !movie.poster || imgError;
-  const streamUrl = movie.videoUrl || movie.serverUrl;
-  const canQuickPlay = Boolean(onPlayVlc && streamUrl && !streamUrl.endsWith("/"));
 
   return (
     <Link
@@ -49,6 +45,8 @@ export function MovieGridCard({ movie, onSelectMovie, onPlayVlc }: MovieGridCard
             alt={movie.title}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
             loading="lazy"
+            decoding="async"
+            draggable={false}
             onError={(e) => {
               const img = e.currentTarget;
               const folderUrl = movie.serverUrl.endsWith("/")
@@ -73,26 +71,7 @@ export function MovieGridCard({ movie, onSelectMovie, onPlayVlc }: MovieGridCard
         </div>
 
         {/* Interactive Hover Action Overlay */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-end p-2.5 justify-between z-10">
-          {canQuickPlay ? (
-            <button
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (onPlayVlc && streamUrl) {
-                  onPlayVlc(streamUrl, movie.title);
-                }
-              }}
-              title="Quick Play in VLC"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-[11px] font-bold shadow-lg transition active:scale-90"
-            >
-              <VlcIcon className="w-3.5 h-3.5 fill-white" />
-              <span>Play</span>
-            </button>
-          ) : (
-            <div />
-          )}
-
+        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-end p-2.5 justify-end z-10">
           <div className="flex items-center gap-1 text-[11px] font-semibold text-neutral-300 hover:text-white bg-black/60 px-2 py-1 rounded backdrop-blur-sm">
             <Info className="w-3 h-3" />
             <span>Details</span>

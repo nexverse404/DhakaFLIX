@@ -9,14 +9,13 @@ import {
   ChevronRight,
   Tv,
   Film,
+  Play,
 } from "lucide-react";
 import { WatchHistoryItem } from "@/lib/user-store";
-import { VlcIcon } from "@/components/vlc-icon";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 
 interface ContinueWatchingRailProps {
   items: WatchHistoryItem[];
-  onPlayVlc: (streamUrl: string, title: string) => void;
   onSelectMovie: (movie: CatalogMovie) => void;
   onRemoveItem: (id: string) => void;
   onClearAll: () => void;
@@ -34,7 +33,6 @@ function formatRelativeTime(timestamp: number): string {
 
 export function ContinueWatchingRail({
   items,
-  onPlayVlc,
   onSelectMovie,
   onRemoveItem,
   onClearAll,
@@ -100,7 +98,6 @@ export function ContinueWatchingRail({
         className="flex gap-3 sm:gap-4 overflow-x-auto pb-3 pt-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.map((item) => {
-          const directStreamUrl = item.videoUrl || item.serverUrl || "";
           const isSeries = Boolean(item.isSeries || item.episodeNumber);
 
           // Convert to CatalogMovie for the Details Modal
@@ -133,6 +130,8 @@ export function ContinueWatchingRail({
                     alt={item.title}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     loading="lazy"
+                    decoding="async"
+                    draggable={false}
                   />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center bg-neutral-900 text-neutral-500">
@@ -193,19 +192,14 @@ export function ContinueWatchingRail({
 
                 {/* Quick Actions */}
                 <div className="flex items-center gap-2 pt-1">
-                  <button
-                    onClick={() => {
-                      if (directStreamUrl) {
-                        onPlayVlc(directStreamUrl, item.title);
-                      } else {
-                        onSelectMovie?.(asCatalogMovie);
-                      }
-                    }}
+                  <Link
+                    href={`/movie/${encodeURIComponent(item.id)}`}
+                    onClick={() => onSelectMovie?.(asCatalogMovie)}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold transition shadow-md active:scale-95"
                   >
-                    <VlcIcon className="w-3.5 h-3.5 fill-white" />
+                    <Play className="w-3.5 h-3.5 fill-white" />
                     <span>Resume</span>
-                  </button>
+                  </Link>
 
                   <Link
                     href={`/movie/${encodeURIComponent(item.id)}`}

@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Search,
-  Play,
   Loader2,
   Star,
   ExternalLink,
@@ -20,10 +19,10 @@ import {
   Clapperboard,
   Glasses,
   Video,
+  type LucideIcon,
 } from "lucide-react";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
-import { VlcIcon } from "@/components/vlc-icon";
 
 export interface NavCategoryGroup {
   name: string;
@@ -31,7 +30,7 @@ export interface NavCategoryGroup {
     id: string;
     label: string;
     server: string;
-    icon: any;
+    icon: LucideIcon;
   }[];
 }
 
@@ -79,7 +78,6 @@ interface SiteHeaderProps {
   onSelectCategory?: (category: string) => void;
   onSearch: (query: string) => void;
   onSelectMovie?: (movie: CatalogMovie) => void;
-  onPlayVlc?: (streamUrl: string, title: string) => void;
   onHomeClick?: () => void;
 }
 
@@ -88,7 +86,6 @@ export function SiteHeader({
   onSelectCategory,
   onSearch,
   onSelectMovie,
-  onPlayVlc,
   onHomeClick,
 }: SiteHeaderProps) {
   const router = useRouter();
@@ -147,12 +144,12 @@ export function SiteHeader({
         const data = await res.json();
         setSuggestions(data.results || []);
         setShowDropdown(true);
-      } catch (err: any) {
-        if (err.name !== "AbortError") {
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name !== "AbortError") {
           console.error("Live search failed:", err);
         }
       } finally {
-        setLoadingSuggestions(false);
+        if (!controller.signal.aborted) setLoadingSuggestions(false);
       }
     }, 300);
 
@@ -449,7 +446,6 @@ export function SiteHeader({
                               key={m.id}
                               movie={m}
                               onSelect={handleSelectSuggestion}
-                              onPlayVlc={onPlayVlc}
                               onSelectMovie={onSelectMovie}
                             />
                           ))}
@@ -489,7 +485,6 @@ export function SiteHeader({
                     setIsMobileSearchActive(false);
                     handleSelectSuggestion(movie);
                   }}
-                  onPlayVlc={onPlayVlc}
                   onSelectMovie={onSelectMovie}
                 />
               ))}
@@ -517,16 +512,13 @@ export function SiteHeader({
 function SearchSuggestionRow({
   movie,
   onSelect,
-  onPlayVlc,
   onSelectMovie,
 }: {
   movie: CatalogMovie;
   onSelect: (movie: CatalogMovie) => void;
-  onPlayVlc?: (streamUrl: string, title: string) => void;
   onSelectMovie?: (movie: CatalogMovie) => void;
 }) {
   const [imgError, setImgError] = useState(false);
-  const streamUrl = movie.videoUrl || movie.serverUrl;
 
   return (
     <div
@@ -576,29 +568,13 @@ function SearchSuggestionRow({
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
-        {onPlayVlc && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              if (movie.videoUrl || (movie.serverUrl && !movie.serverUrl.endsWith("/"))) {
-                onPlayVlc(movie.videoUrl || movie.serverUrl, movie.title);
-              } else if (onSelectMovie) {
-                onSelectMovie(movie);
-              }
-            }}
-            className="p-2 rounded-lg bg-[#e50914]/20 hover:bg-[#e50914] text-[#e50914] hover:text-white transition"
-            title="Play in VLC"
-          >
-            <VlcIcon className="w-3.5 h-3.5 fill-current" />
-          </button>
-        )}
         <button
           onClick={(e) => {
             e.stopPropagation();
             if (onSelectMovie) onSelectMovie(movie);
           }}
           className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white transition"
-          title="Streams"
+          title="View Details"
         >
           <ExternalLink className="w-3.5 h-3.5" />
         </button>

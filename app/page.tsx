@@ -10,21 +10,36 @@ import { MovieGridCard } from "@/components/movie-grid-card";
 import { BackToTop } from "@/components/back-to-top";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 import { ContinueWatchingRail } from "@/components/continue-watching-rail";
-import { playInVlc } from "@/lib/vlc-player";
 import {
   getWatchHistory,
-  addToWatchHistory,
   removeFromWatchHistory,
   clearWatchHistory,
   WatchHistoryItem,
 } from "@/lib/user-store";
-import { formatStreamUrl } from "@/lib/relay-config";
 import {
-  Play,
   Loader2,
   X,
   ArrowLeft,
 } from "lucide-react";
+
+async function fetchJsonWithTimeout(
+  url: string,
+  outerSignal: AbortSignal,
+  timeoutMs: number
+): Promise<any> {
+  const local = new AbortController();
+  const timeoutId = setTimeout(() => local.abort(), timeoutMs);
+  const abortLocal = () => local.abort();
+  outerSignal.addEventListener("abort", abortLocal, { once: true });
+  try {
+    const res = await fetch(url, { signal: local.signal, cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timeoutId);
+    outerSignal.removeEventListener("abort", abortLocal);
+  }
+}
 
 export default function Home() {
   const router = useRouter();
@@ -75,6 +90,8 @@ export default function Home() {
   const [categoryLabel, setCategoryLabel] = useState<string>("Featured Releases");
   const [serverName, setServerName] = useState<string>("Server 14");
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [reloadKey, setReloadKey] = useState<number>(0);
 
   // Pagination & Infinite Scroll State for Category View
   const [page, setPage] = useState<number>(1);
@@ -89,9 +106,6 @@ export default function Home() {
   // Global Multi-Server Search State
   const [searchResults, setSearchResults] = useState<CatalogMovie[]>([]);
   const [searching, setSearching] = useState<boolean>(false);
-
-  // VLC Feedback Toast
-  const [toastMessage, setToastMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
   const isSearching = !!searchQuery.trim();
   const isHome = activeCategory === "home" && !isSearching;
@@ -120,24 +134,44 @@ export default function Home() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setLoadError(false);
     pageRef.current = 1;
     setPage(1);
 
     const fetchData = async () => {
       try {
         if (activeCategory === "home") {
-          const res = await fetch(`/api/dhakaflix/catalog?category=home`, { signal: controller.signal });
-          const data = await res.json();
+          // Load the prebuilt home catalog straight from the static asset.
+          // Fall back to the API if the static file is not reachable.
+          let data: { spotlight?: CatalogMovie[]; sections?: HomeRailSection[] } | null = null;
+          try {
+            data = await fetchJsonWithTimeout("/catalog/home.json", controller.signal, 8000);
+          } catch (err: unknown) {
+            if (controller.signal.aborted) throw err;
+          }
+
+          if (!data) {
+            data = await fetchJsonWithTimeout(
+              "/api/dhakaflix/catalog?category=home",
+              controller.signal,
+              15000
+            );
+          }
+
+          const homeData = data ?? { spotlight: [], sections: [] };
           if (!controller.signal.aborted) {
-            setHomeSpotlight(data.spotlight || []);
-            setHomeSections(data.sections || []);
+            setHomeSpotlight(homeData.spotlight || []);
+            setHomeSections(homeData.sections || []);
             setCategoryLabel("Home");
             setServerName("All Storage Nodes");
             setHasMore(false);
           }
         } else {
-          const res = await fetch(`/api/dhakaflix/catalog?category=${activeCategory}&page=1&limit=24`, { signal: controller.signal });
-          const data = await res.json();
+          const data = await fetchJsonWithTimeout(
+            `/api/dhakaflix/catalog?category=${activeCategory}&page=1&limit=24`,
+            controller.signal,
+            15000
+          );
           if (!controller.signal.aborted) {
             setMovies(data.items || []);
             setCategoryLabel(data.category || "DhakaFlix Media");
@@ -147,8 +181,9 @@ export default function Home() {
           }
         }
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === "AbortError") return;
+        if (controller.signal.aborted) return;
         console.error("Failed to load catalog data:", err);
+        if (!controller.signal.aborted) setLoadError(true);
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -161,7 +196,7 @@ export default function Home() {
     return () => {
       controller.abort();
     };
-  }, [activeCategory]);
+  }, [activeCategory, reloadKey]);
 
   // Load next page for infinite scrolling (Category View only) with cooldown guard
   const loadMore = useCallback(async () => {
@@ -250,25 +285,6 @@ export default function Home() {
     return () => controller.abort();
   }, [searchQuery]);
 
-  // 1-Click Native Play in VLC (Android, iOS & Desktop)
-  const handlePlayVlc = (streamUrl: string, title: string) => {
-    const matched =
-      homeSpotlight.find((m) => m.title === title || (m.videoUrl && m.videoUrl === streamUrl)) ||
-      movies.find((m) => m.title === title || (m.videoUrl && m.videoUrl === streamUrl));
-
-    playInVlc({
-      streamUrl,
-      title,
-      movie: matched,
-      onToast: (msg) => {
-        setToastMessage(msg);
-        setTimeout(() => setToastMessage(null), 3500);
-      },
-    }).then(() => {
-      setWatchHistory(getWatchHistory());
-    });
-  };
-
   return (
     <div className="min-h-screen bg-[#0e0e0f] text-neutral-200 flex flex-col font-sans">
       {/* 1. Top Header with Netflix-Style Navigation & Live Search Suggestions */}
@@ -277,7 +293,6 @@ export default function Home() {
         onSelectCategory={handleSelectCategory}
         onSearch={handleSearch}
         onSelectMovie={handleSelectMovie}
-        onPlayVlc={handlePlayVlc}
         onHomeClick={() => handleSelectCategory("home")}
       />
       {/* Mobile Bottom Navigation */}
@@ -344,7 +359,6 @@ export default function Home() {
                     <MovieGridCard
                       key={`search-${movie.id}-${idx}`}
                       movie={movie}
-                      onPlayVlc={handlePlayVlc}
                       onSelectMovie={handleSelectMovie}
                     />
                   ))}
@@ -362,7 +376,6 @@ export default function Home() {
               {homeSpotlight.length > 0 && (
                 <HeroSlider
                   movies={homeSpotlight}
-                  onPlayVlc={handlePlayVlc}
                   onSelectMovie={handleSelectMovie}
                 />
               )}
@@ -371,7 +384,6 @@ export default function Home() {
               {watchHistory.length > 0 && (
                 <ContinueWatchingRail
                   items={watchHistory}
-                  onPlayVlc={handlePlayVlc}
                   onSelectMovie={handleSelectMovie}
                   onRemoveItem={handleRemoveHistoryItem}
                   onClearAll={handleClearHistory}
@@ -384,6 +396,16 @@ export default function Home() {
                   <Loader2 className="w-8 h-8 animate-spin text-[#e50914]" />
                   <span className="text-sm">Loading authentic catalog from DhakaFlix storage cluster...</span>
                 </div>
+              ) : loadError && homeSections.length === 0 ? (
+                <div className="p-16 text-center text-sm text-neutral-400 bg-[#131315] rounded-2xl border border-white/5 space-y-3">
+                  <p>Could not load the catalog from DhakaFLIX. Check your connection and try again.</p>
+                  <button
+                    onClick={() => setReloadKey((k) => k + 1)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#e50914] text-white text-xs font-bold hover:bg-red-700 transition"
+                  >
+                    <span>Try Again</span>
+                  </button>
+                </div>
               ) : (
                 /* Curated Horizontal Media Rails for all Categories */
                 <div className="space-y-6 sm:space-y-8">
@@ -393,7 +415,6 @@ export default function Home() {
                       section={section}
                       onSelectCategory={handleSelectCategory}
                       onSelectMovie={handleSelectMovie}
-                      onPlayVlc={handlePlayVlc}
                     />
                   ))}
                 </div>
@@ -412,6 +433,16 @@ export default function Home() {
                   <Loader2 className="w-8 h-8 animate-spin text-[#e50914]" />
                   <span className="text-sm">Loading titles from DhakaFlix {serverName}...</span>
                 </div>
+              ) : loadError && movies.length === 0 ? (
+                <div className="p-16 text-center text-sm text-neutral-400 bg-[#131315] rounded-2xl border border-white/5 space-y-3">
+                  <p>Could not load titles from DhakaFLIX {serverName}. Check your connection and try again.</p>
+                  <button
+                    onClick={() => setReloadKey((k) => k + 1)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#e50914] text-white text-xs font-bold hover:bg-red-700 transition"
+                  >
+                    <span>Try Again</span>
+                  </button>
+                </div>
               ) : movies.length === 0 ? (
                 <div className="p-16 text-center text-sm text-neutral-400 bg-[#131315] rounded-2xl border border-white/5 space-y-3">
                   <p>No titles currently available in this section.</p>
@@ -429,7 +460,6 @@ export default function Home() {
                     <MovieGridCard
                       key={`${activeCategory}-${movie.id}-${idx}`}
                       movie={movie}
-                      onPlayVlc={handlePlayVlc}
                       onSelectMovie={handleSelectMovie}
                     />
                   ))}
@@ -477,18 +507,6 @@ export default function Home() {
           Connected Storage: Server 7 • Server 14 • Server 12 • Server 10 • Server 8
         </p>
       </footer>
-
-      {/* Floating VLC Launch Feedback Toast */}
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 right-4 sm:bottom-22 sm:right-8 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-neutral-900/95 border border-[#e50914]/50 text-white shadow-2xl backdrop-blur-md max-w-[calc(100vw-2rem)]"
-        >
-          <Play className="w-4 h-4 fill-[#e50914] text-[#e50914] shrink-0" />
-          <span className="text-xs font-semibold">{toastMessage.text}</span>
-        </div>
-      )}
 
       {/* Floating Back to Top Button with Scroll Progress Indicator */}
       <BackToTop />

@@ -5,13 +5,11 @@ import Link from "next/link";
 import { Info, ChevronLeft, ChevronRight, Star, Bookmark, Check } from "lucide-react";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
-import { VlcIcon } from "@/components/vlc-icon";
 import { toggleWatchlist, isInWatchlist } from "@/lib/user-store";
 
 interface HeroSliderProps {
   movie?: CatalogMovie | null;
   movies?: CatalogMovie[];
-  onPlayVlc: (streamUrl: string, title: string) => void;
   onSelectMovie: (movie: CatalogMovie) => void;
 }
 
@@ -54,13 +52,11 @@ function SlideItem({
   movie,
   style,
   isIncoming = false,
-  onPlayVlc,
   onSelectMovie,
 }: {
   movie: CatalogMovie;
   style?: React.CSSProperties;
   isIncoming?: boolean;
-  onPlayVlc: (streamUrl: string, title: string) => void;
   onSelectMovie: (movie: CatalogMovie) => void;
 }) {
   const bgImage = movie.backdrop || movie.poster;
@@ -76,6 +72,9 @@ function SlideItem({
           src={bgImage}
           alt={movie.title}
           draggable={false}
+          loading="eager"
+          decoding="async"
+          fetchPriority="high"
           className="absolute inset-0 w-full h-full object-cover object-center filter brightness-[0.55] select-none"
         />
       ) : (
@@ -133,34 +132,16 @@ function SlideItem({
           className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 pt-1.5"
           style={isIncoming ? { animation: "heroTextSlideIn 750ms cubic-bezier(0.16, 1, 0.3, 1) 190ms both" } : undefined}
         >
-          {/* 1-Click Play in VLC */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              if (movie.videoUrl) {
-                onPlayVlc(movie.videoUrl, movie.title);
-              } else if (movie.serverUrl && !movie.serverUrl.endsWith("/")) {
-                onPlayVlc(movie.serverUrl, movie.title);
-              } else {
-                onSelectMovie(movie);
-              }
-            }}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-[#e50914] hover:bg-red-700 text-white font-bold text-xs sm:text-sm shadow-xl shadow-red-950/50 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white min-h-[42px] cursor-pointer"
-          >
-            <VlcIcon className="w-4 h-4 fill-white" />
-            <span>Play in VLC</span>
-          </button>
-
-          {/* Stream Selector / Details */}
+          {/* View Details */}
           <Link
             href={`/movie/${encodeURIComponent(movie.id)}`}
             onClick={() => onSelectMovie?.(movie)}
-            className="flex items-center justify-center gap-2 px-3 sm:px-5 py-2.5 sm:py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs sm:text-sm border border-white/10 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 min-h-[42px] backdrop-blur-sm cursor-pointer"
-            title="Stream Details"
-            aria-label="Stream Details"
+            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-[#e50914] hover:bg-red-700 text-white font-bold text-xs sm:text-sm shadow-xl shadow-red-950/50 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white min-h-[42px] cursor-pointer"
+            title="View Details"
+            aria-label="View Details"
           >
-            <Info className="w-4 h-4 text-neutral-300" />
-            <span className="hidden sm:inline">Stream Details</span>
+            <Info className="w-4 h-4" />
+            <span>View Details</span>
           </Link>
 
           {/* Quick Watchlist Bookmark Button */}
@@ -171,7 +152,7 @@ function SlideItem({
   );
 }
 
-export function HeroSlider({ movie, movies, onPlayVlc, onSelectMovie }: HeroSliderProps) {
+export function HeroSlider({ movie, movies, onSelectMovie }: HeroSliderProps) {
   const slideList: CatalogMovie[] = movies && movies.length > 0 ? movies : movie ? [movie] : [];
   const count = slideList.length;
 
@@ -311,7 +292,6 @@ export function HeroSlider({ movie, movies, onPlayVlc, onSelectMovie }: HeroSlid
                 ? "heroSlideOutLeft 550ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
                 : "heroSlideOutRight 550ms cubic-bezier(0.22, 1, 0.36, 1) forwards",
           }}
-          onPlayVlc={onPlayVlc}
           onSelectMovie={onSelectMovie}
         />
       )}
@@ -332,7 +312,6 @@ export function HeroSlider({ movie, movies, onPlayVlc, onSelectMovie }: HeroSlid
                 }
               : undefined
           }
-          onPlayVlc={onPlayVlc}
           onSelectMovie={onSelectMovie}
         />
       )}
