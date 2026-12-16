@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { catalogFileExists, readCategoryCatalog } from "./catalog-io";
 
 const TMDB_API_KEY = "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
@@ -106,12 +107,12 @@ async function main() {
 
   console.log(`✓ Discovered ${folders.length} Korean TV series folders on Server 14.`);
 
-  // Load existing tvSeries.json to preserve Sweet Home or any pre-scraped shows
+  // Load existing tvSeries to preserve Sweet Home or any pre-scraped shows
   let existingTvItems: any[] = [];
   try {
-    const tvPath = path.join(process.cwd(), "public", "catalog", "tvSeries.json");
-    if (fs.existsSync(tvPath)) {
-      const tvData = JSON.parse(fs.readFileSync(tvPath, "utf-8"));
+    const tvCatalogDir = path.join(process.cwd(), "public", "catalog");
+    if (catalogFileExists(tvCatalogDir, "tvSeries")) {
+      const tvData = readCategoryCatalog(tvCatalogDir, "tvSeries");
       existingTvItems = tvData.items || [];
     }
   } catch {}

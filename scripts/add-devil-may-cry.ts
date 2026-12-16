@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { catalogFileExists, readCategoryCatalog, writeCategoryCatalog } from "./catalog-io";
 
 const TMDB_API_KEY = "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
@@ -239,15 +240,15 @@ async function main() {
     console.log(`✓ Updated ${dir}/catalog/cartoonTv.json (${data.total} total items)`);
   }
 
-  // Update tvSeries.json (both public and data)
+  // Update tvSeries (both public and data)
   for (const dir of ["public", "data"]) {
-    const catalogPath = path.join(process.cwd(), dir, "catalog", "tvSeries.json");
-    if (!fs.existsSync(catalogPath)) continue;
-    const data = JSON.parse(fs.readFileSync(catalogPath, "utf-8"));
+    const catalogDir = path.join(process.cwd(), dir, "catalog");
+    if (!catalogFileExists(catalogDir, "tvSeries")) continue;
+    const data = readCategoryCatalog(catalogDir, "tvSeries");
     data.items = [...indexedTvItems, ...removeMatching(data.items)];
     data.total = data.items.length;
-    fs.writeFileSync(catalogPath, JSON.stringify(data), "utf-8");
-    console.log(`✓ Updated ${dir}/catalog/tvSeries.json (${data.total} total items)`);
+    writeCategoryCatalog(catalogDir, "tvSeries", data);
+    console.log(`✓ Updated ${dir}/catalog/tvSeries (${data.total} total items)`);
   }
 
   // Update home.json (both public and data)
@@ -267,9 +268,9 @@ async function main() {
       const tvSec = homeData.sections.find((s: any) => s.id === "tvSeries");
       if (tvSec) {
         tvSec.items = [featuredItem2025, ...removeMatching(tvSec.items)].slice(0, 24);
-        const tvCatalogPath = path.join(process.cwd(), dir, "catalog", "tvSeries.json");
-        if (fs.existsSync(tvCatalogPath)) {
-          const tvData = JSON.parse(fs.readFileSync(tvCatalogPath, "utf-8"));
+        const tvCatalogDir = path.join(process.cwd(), dir, "catalog");
+        if (catalogFileExists(tvCatalogDir, "tvSeries")) {
+          const tvData = readCategoryCatalog(tvCatalogDir, "tvSeries");
           tvSec.total = tvData.total;
         }
       }

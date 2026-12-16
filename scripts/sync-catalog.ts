@@ -15,6 +15,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { execSync } from "child_process";
+import { catalogFileExists, readCategoryCatalog, writeCategoryCatalog } from "./catalog-io";
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -510,10 +511,9 @@ async function syncCatalog(autoPush = false) {
   }
 
   // 2. Sync TV & Web Series
-  const tvCatalogPath = path.join(catalogDir, "tvSeries.json");
-  if (fs.existsSync(tvCatalogPath)) {
+  if (catalogFileExists(catalogDir, "tvSeries")) {
     console.log(`\nChecking TV & Web Series for new shows and episodes...`);
-    let tvData: any = JSON.parse(fs.readFileSync(tvCatalogPath, "utf-8"));
+    let tvData: any = readCategoryCatalog(catalogDir, "tvSeries");
     const seenTvUrls = new Set<string>();
     const seenTvNames = new Set<string>();
 
@@ -581,10 +581,10 @@ async function syncCatalog(autoPush = false) {
 
     if (newShows > 0) {
       tvData.total = tvData.items.length;
-      fs.writeFileSync(tvCatalogPath, JSON.stringify(tvData), "utf-8");
-      const dataTvPath = path.join(process.cwd(), "data", "catalog", "tvSeries.json");
-      if (fs.existsSync(dataTvPath)) {
-        fs.writeFileSync(dataTvPath, JSON.stringify(tvData), "utf-8");
+      writeCategoryCatalog(catalogDir, "tvSeries", tvData);
+      const dataCatalogDir = path.join(process.cwd(), "data", "catalog");
+      if (catalogFileExists(dataCatalogDir, "tvSeries")) {
+        writeCategoryCatalog(dataCatalogDir, "tvSeries", tvData);
       }
       totalNewTitles += newShows;
       console.log(`  ✓ Saved ${newShows} new TV series to tvSeries.json.`);

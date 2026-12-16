@@ -4,6 +4,8 @@ import { parseFolderTitle } from "./dhakaflix";
 import { searchTMDb, getPosterUrl, getBackdropUrl } from "./tmdb";
 
 const categoryCache = new Map<string, { data: any; loadedAt: number }>();
+const categoryInFlight = new Map<string, Promise<any | null>>();
+const homeInFlight = { current: null as Promise<any | null> | null };
 const CACHE_TTL = 30 * 60 * 1000; // 30 minutes
 
 function getCatalogDir(): string {
@@ -94,6 +96,50 @@ export async function searchModularCatalog(query: string, maxResults = 36): Prom
 }
 
 /**
+ * Reads one category snapshot from dir. Large catalogs are split into
+ * `{key}-part1.json`, `{key}-part2.json`, ... shards so no single static asset
+ * exceeds the 25 MiB Cloudflare Workers file limit.
+ */
+async function readCategoryFile(dir: string, categoryKey: string): Promise<any | null> {
+  const singlePath = path.join(dir, `${categoryKey}.json`);
+  try {
+    return JSON.parse(await fs.promises.readFile(singlePath, "utf-8"));
+  } catch {
+    // Try sharded files below.
+  }
+
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(dir);
+  } catch {
+    return null;
+  }
+
+  const prefix = `${categoryKey}-part`;
+  const shards = entries
+    .map((name) => {
+      if (!name.startsWith(prefix) || !name.endsWith(".json")) return null;
+      const partNumber = Number(name.slice(prefix.length, -5));
+      return Number.isInteger(partNumber) && partNumber > 0 ? { name, partNumber } : null;
+    })
+    .filter((entry): entry is { name: string; partNumber: number } => entry !== null)
+    .sort((a, b) => a.partNumber - b.partNumber);
+
+  if (shards.length === 0) return null;
+
+  let base: any = null;
+  const items: any[] = [];
+  for (const shard of shards) {
+    const raw = await fs.promises.readFile(path.join(dir, shard.name), "utf-8");
+    const part = JSON.parse(raw);
+    if (!base) base = part;
+    if (Array.isArray(part.items)) items.push(...part.items);
+  }
+
+  return { ...base, items, total: items.length };
+}
+
+/**
  * Loads a modular category JSON from data/catalog/{categoryKey}.json on demand.
  * Cached in memory so subsequent reads take 0ms.
  */
@@ -103,23 +149,38 @@ export async function getCategoryCatalog(categoryKey: string): Promise<any | nul
     return cached.data;
   }
 
-  const filePath = path.join(getCatalogDir(), `${categoryKey}.json`);
+  // Share one disk read and parse when several requests ask for the same file.
+  const pending = categoryInFlight.get(categoryKey);
+  if (pending) return pending;
+
+  const task = loadCategoryCatalog(categoryKey).finally(() => {
+    categoryInFlight.delete(categoryKey);
+  });
+  categoryInFlight.set(categoryKey, task);
+  return task;
+}
+
+async function loadCategoryCatalog(categoryKey: string): Promise<any | null> {
   try {
-    const raw = await fs.promises.readFile(filePath, "utf-8");
-    const data = JSON.parse(raw);
-    categoryCache.set(categoryKey, { data, loadedAt: Date.now() });
-    return data;
+    const data = await readCategoryFile(getCatalogDir(), categoryKey);
+    if (data) {
+      categoryCache.set(categoryKey, { data, loadedAt: Date.now() });
+      return data;
+    }
   } catch {
-    // If specific TV/Series category is not found, fallback to tvSeries
-    if (categoryKey.includes("Tv") || categoryKey.includes("Series")) {
-      return getCategoryCatalog("tvSeries");
-    }
-    // Fallback to movies1080p
-    if (categoryKey !== "movies1080p") {
-      return getCategoryCatalog("movies1080p");
-    }
+    // Fall through to the category fallbacks below.
+  }
+
+  // Base catalogs have nowhere else to fall back to (prevents infinite recursion).
+  if (categoryKey === "tvSeries" || categoryKey === "movies1080p") {
     return null;
   }
+  // If specific TV/Series category is not found, fallback to tvSeries
+  if (categoryKey.includes("Tv") || categoryKey.includes("Series")) {
+    return getCategoryCatalog("tvSeries");
+  }
+  // Fallback to movies1080p
+  return getCategoryCatalog("movies1080p");
 }
 
 /**
@@ -154,6 +215,15 @@ export async function getHomeCatalog(): Promise<any | null> {
     return cached.data;
   }
 
+  if (homeInFlight.current) return homeInFlight.current;
+  const task = loadHomeCatalog().finally(() => {
+    homeInFlight.current = null;
+  });
+  homeInFlight.current = task;
+  return task;
+}
+
+async function loadHomeCatalog(): Promise<any | null> {
   const filePath = path.join(getCatalogDir(), "home.json");
   try {
     const raw = await fs.promises.readFile(filePath, "utf-8");

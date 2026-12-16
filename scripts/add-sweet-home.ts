@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { catalogFileExists, readCategoryCatalog, writeCategoryCatalog } from "./catalog-io";
 
 const TMDB_API_KEY = "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
@@ -180,16 +181,16 @@ async function main() {
 
   console.log(`\nSuccessfully constructed Sweet Home item: ${seasons.length} seasons, ${totalEpisodes} episodes.`);
 
-  // 3. Update public/catalog/tvSeries.json & data/catalog/tvSeries.json
-  const tvCatalogPaths = [
-    path.join(process.cwd(), "public", "catalog", "tvSeries.json"),
-    path.join(process.cwd(), "data", "catalog", "tvSeries.json"),
+  // 3. Update public/catalog & data/catalog tvSeries
+  const tvCatalogDirs = [
+    path.join(process.cwd(), "public", "catalog"),
+    path.join(process.cwd(), "data", "catalog"),
   ];
 
-  for (const catalogPath of tvCatalogPaths) {
-    if (!fs.existsSync(catalogPath)) continue;
-    console.log(`Updating ${catalogPath}...`);
-    const data = JSON.parse(fs.readFileSync(catalogPath, "utf-8"));
+  for (const catalogDir of tvCatalogDirs) {
+    if (!catalogFileExists(catalogDir, "tvSeries")) continue;
+    console.log(`Updating ${catalogDir}/tvSeries...`);
+    const data = readCategoryCatalog(catalogDir, "tvSeries");
     
     // Remove if already present (to avoid duplication)
     data.items = (data.items || []).filter(
@@ -203,8 +204,8 @@ async function main() {
     data.items.unshift(sweetHomeItem);
     data.total = data.items.length;
 
-    fs.writeFileSync(catalogPath, JSON.stringify(data), "utf-8");
-    console.log(`✓ Updated ${path.basename(catalogPath)} (${data.items.length} total items)`);
+    writeCategoryCatalog(catalogDir, "tvSeries", data);
+    console.log(`✓ Updated tvSeries (${data.items.length} total items)`);
   }
 
   // 4. Update public/catalog/home.json & data/catalog/home.json
