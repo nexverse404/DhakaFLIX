@@ -9,36 +9,32 @@ import {
   Copy,
   Check,
   Star,
-  ExternalLink,
   HardDrive,
   Loader2,
   Film,
   Tv,
-  ListVideo,
   Play,
-  Folder,
   Bookmark,
   BookmarkCheck,
   X,
-  Zap,
-  Shield,
 } from "lucide-react";
 import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
 import { DhakaFlixStream, DhakaEpisode, DhakaSeason } from "@/lib/dhakaflix";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
-import { VlcIcon } from "@/components/vlc-icon";
 import { SiteHeader } from "@/components/site-header";
 import { MobileNavBar } from "@/components/mobile-nav-bar";
-import { playInVlc } from "@/lib/vlc-player";
-import { isInWatchlist, toggleWatchlist } from "@/lib/user-store";
+import { VideoPlayerModal, BuiltInPlayerSource } from "@/components/video-player-modal";
+import { addToWatchHistory, isInWatchlist, toggleWatchlist } from "@/lib/user-store";
+import { isLocalPlaybackAvailable, useLocalPlayback } from "@/lib/app-mode";
+import {
+  resolveClientStreams,
+  resolveClientSeasons,
+  CatalogMovieWithSeasons,
+} from "@/lib/dhakaflix-client";
 import {
   formatStreamUrl,
   getDirectDownloadUrl,
-  getRelayUrl,
-  getNetworkMode,
-  setNetworkMode,
-  checkDirectBdixAccess,
-  NetworkMode,
+  buildLocalStreamUrl,
 } from "@/lib/relay-config";
 
 function YoutubeIcon({ className = "w-4 h-4", ...props }: React.SVGProps<SVGSVGElement>) {
@@ -56,6 +52,9 @@ interface MovieDetailsViewProps {
 
 export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
   const router = useRouter();
+  // True on the Tauri desktop app and on http://localhost:3000.
+  // Remote builds (Vercel) are catalog-only and hide all stream actions.
+  const canStream = useLocalPlayback();
   const [movie, setMovie] = useState<CatalogMovie | null>(initialMovie);
   const [movieLoading, setMovieLoading] = useState(!initialMovie);
 
@@ -73,6 +72,9 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
   const [activeSeasonNumber, setActiveSeasonNumber] = useState(1);
   const [selectedEpisode, setSelectedEpisode] = useState<DhakaEpisode | null>(null);
 
+  // Built-in Browser Video Player State
+  const [playerSource, setPlayerSource] = useState<BuiltInPlayerSource | null>(null);
+
   // YouTube Web Player State
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [trailerLoading, setTrailerLoading] = useState(false);
@@ -81,6 +83,10 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     trailerTitle: string;
     youtubeUrl?: string;
   } | null>(null);
+
+  // Timers for toasts and the "copied" state so they clear on unmount.
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Desktop mouse drag-to-scroll refs & handlers for horizontal secondary actions bar
   const actionsBarRef = useRef<HTMLDivElement>(null);
@@ -160,58 +166,12 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     }
   };
 
-  // Automatic Network Detection (Wi-Fi vs Mobile Data)
-  const [isBdixDirect, setIsBdixDirect] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      const mode = getNetworkMode();
-      if (mode === "direct") return true;
-      if (mode === "relay") return false;
-    }
-    return true;
-  });
-  const [hasRelayUrl, setHasRelayUrl] = useState<boolean>(false);
-
-  // Probe direct BDIX reachability and listen for network changes
-  useEffect(() => {
-    setHasRelayUrl(Boolean(getRelayUrl()));
-    checkDirectBdixAccess().then((direct) => {
-      setIsBdixDirect(direct);
-    });
-
-    const nav = typeof navigator !== "undefined" ? (navigator as any) : null;
-    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
-    const handleNetChange = () => {
-      checkDirectBdixAccess(true).then((direct) => {
-        setIsBdixDirect(direct);
-      });
-    };
-    if (conn && typeof conn.addEventListener === "function") {
-      conn.addEventListener("change", handleNetChange);
-      return () => conn.removeEventListener("change", handleNetChange);
-    }
-  }, [id]);
-
-  const isEffectiveRelay = !isBdixDirect && hasRelayUrl;
-
   const getFormattedUrl = (url: string) => {
-    return formatStreamUrl(url, isEffectiveRelay);
-  };
-
-  const handleToggleNetworkMode = () => {
-    const nextRelay = !isEffectiveRelay;
-    const nextMode: NetworkMode = nextRelay ? "relay" : "direct";
-    setNetworkMode(nextMode);
-    setIsBdixDirect(!nextRelay);
-    showToast({
-      text: nextRelay
-        ? "Switched to Relay Mode (Works on all Wi-Fi & Mobile Data)"
-        : "Switched to Direct Wi-Fi Mode (Max BDIX Speed for supported ISPs)",
-      type: "success",
-    });
+    return formatStreamUrl(url);
   };
 
   const handleDownloadClick = (
-    e: React.MouseEvent<HTMLAnchorElement>,
+    _e: React.MouseEvent<HTMLAnchorElement>,
     title: string
   ) => {
     showToast({
@@ -222,7 +182,15 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
   const showToast = useCallback((msg: { text: string; type: "success" | "error" }) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
   }, []);
 
   // Sync Watchlist state on mount or movie change
@@ -265,46 +233,86 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     };
   }, [id, initialMovie]);
 
-  // Fetch Streams & Seasons once movie is resolved
+  // Resolve streams & episodes in the browser directly from DhakaFLIX servers.
   useEffect(() => {
     if (!movie) return;
     setImgError(false);
     setBackdropError(false);
     setCopiedUrl(null);
+    setPlayerSource(null);
     setTrailerOpen(false);
     setTrailerData(null);
 
+    const movieWithSeasons = movie as CatalogMovieWithSeasons;
+    const snapshotSeasons = Array.isArray(movieWithSeasons.seasons) ? movieWithSeasons.seasons : [];
     const isLikelySeries =
+      snapshotSeasons.length > 0 ||
       Boolean(movie.category && /tv|series|anime|cartoon|korean|show|drama/i.test(movie.category)) ||
       Boolean(movie.serverUrl && /\/TV-WEB-Series\/|\/TV%20Series\/|\/TV Series\/|\/Anime|\/Cartoon|Season/i.test(movie.serverUrl)) ||
       Boolean(movie.rawName && /[\(\[]?(?:TV\s+(?:Mini\s+)?Series|Season|\bS\d+\b)[^\)\]]*[\)\]]?/i.test(movie.rawName)) ||
       Boolean(movie.title && /[\(\[]?(?:TV\s+(?:Mini\s+)?Series|Season|\bS\d+\b)[^\)\]]*[\)\]]?/i.test(movie.title));
 
+    // Remote builds (Vercel) show catalog details only. Skip live folder scans.
+    if (!isLocalPlaybackAvailable()) {
+      setIsSeries(isLikelySeries);
+      setSeasons(snapshotSeasons);
+      setStreams([]);
+      setLoadingStreams(false);
+      setSelectedEpisode(null);
+      if (snapshotSeasons.length > 0) {
+        const firstSnapshot =
+          snapshotSeasons.find((s) => s.episodes.length > 0) || snapshotSeasons[0];
+        setActiveSeasonNumber(firstSnapshot.seasonNumber);
+      }
+      return;
+    }
+
+    let cancelled = false;
+
     if (isLikelySeries) {
       setLoadingStreams(true);
       setStreams([]);
       setIsSeries(true);
-      setSeasons([]);
+      setSeasons(snapshotSeasons);
       setSelectedEpisode(null);
+
+      if (snapshotSeasons.length > 0) {
+        const firstSnapshot = snapshotSeasons.find((s) => s.episodes.length > 0) || snapshotSeasons[0];
+        setActiveSeasonNumber(firstSnapshot.seasonNumber);
+        setSelectedEpisode(firstSnapshot.episodes[0] || null);
+      }
+
+      resolveClientSeasons(movieWithSeasons)
+        .then((resolvedSeasons) => {
+          if (cancelled) return;
+          const finalSeasons = resolvedSeasons.length > 0 ? resolvedSeasons : snapshotSeasons;
+          setSeasons(finalSeasons);
+          const firstSeason = finalSeasons.find((s) => s.episodes.length > 0) || finalSeasons[0];
+          if (firstSeason) {
+            setActiveSeasonNumber(firstSeason.seasonNumber);
+            setSelectedEpisode(firstSeason.episodes[0] || null);
+          }
+        })
+        .catch((err) => {
+          console.error("Error finding episodes:", err);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingStreams(false);
+        });
     } else {
       setIsSeries(false);
       setSeasons([]);
       setSelectedEpisode(null);
 
-      // Instant direct stream resolution (0ms) for standalone movies
-      const directUrl = movie.videoUrl || movie.serverUrl;
-      const hasDirectVideo =
-        Boolean(movie.videoUrl) ||
-        Boolean(movie.serverUrl && /\.(mkv|mp4|avi)$/i.test(movie.serverUrl));
-
-      if (hasDirectVideo && directUrl) {
+      // Show the catalog's direct file at once while the live folder listing loads.
+      if (movie.videoUrl) {
         setStreams([
           {
             title: movie.title,
             year: movie.year,
             quality: movie.quality,
             fileName: movie.videoFileName || `${movie.title}.mkv`,
-            streamUrl: directUrl,
+            streamUrl: movie.videoUrl,
             folderUrl: movie.serverUrl,
             fileSizeBytes: 0,
             fileSizeFormatted: movie.videoFileSize || "",
@@ -318,47 +326,22 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         setStreams([]);
         setLoadingStreams(true);
       }
+
+      resolveClientStreams(movie)
+        .then((liveStreams) => {
+          if (cancelled) return;
+          if (liveStreams.length > 0) setStreams(liveStreams);
+        })
+        .catch((err) => {
+          console.error("Error finding streams:", err);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingStreams(false);
+        });
     }
 
-    const controller = new AbortController();
-    const queryUrl = `/api/media/streams?title=${encodeURIComponent(movie.title)}&year=${movie.year}&url=${encodeURIComponent(movie.serverUrl || "")}&category=${encodeURIComponent(movie.category || "")}`;
-
-    fetch(queryUrl, { signal: controller.signal })
-      .then((res) => res.json())
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (data.isSeries && data.seasons && data.seasons.length > 0) {
-          setIsSeries(true);
-          setSeasons(data.seasons);
-          const firstSeason = data.seasons[0];
-          setActiveSeasonNumber(firstSeason.seasonNumber);
-          if (firstSeason.episodes.length > 0) {
-            setSelectedEpisode(firstSeason.episodes[0]);
-          }
-          if (data.streams) setStreams(data.streams);
-        } else if (data.isSeries || isLikelySeries) {
-          setIsSeries(true);
-          setSeasons(data.seasons || []);
-          if (data.streams) setStreams(data.streams);
-        } else {
-          setIsSeries(false);
-          if (data.streams && data.streams.length > 0) {
-            setStreams(data.streams);
-          }
-        }
-      })
-      .catch((err: unknown) => {
-        if (err instanceof Error && err.name === "AbortError") return;
-        console.error("Error finding streams:", err);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingStreams(false);
-        }
-      });
-
     return () => {
-      controller.abort();
+      cancelled = true;
     };
   }, [movie]);
 
@@ -380,7 +363,8 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         .then(() => {
           setCopiedUrl(url);
           showToast({ text: "Stream URL copied to clipboard", type: "success" });
-          setTimeout(() => setCopiedUrl(null), 2000);
+          if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = setTimeout(() => setCopiedUrl(null), 2000);
         })
         .catch(() => {
           showToast({ text: "Failed to copy link", type: "error" });
@@ -426,20 +410,54 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     }
   };
 
-  const handlePlayActiveVlc = () => {
+  // Open a stream in the built-in player (supports MKV, MP4, H.264, HEVC, AV1, AC-3 and more).
+  // Desktop app only. Playback goes through the local app server on this PC.
+  const openBuiltInPlayer = (
+    streamUrl: string,
+    title: string,
+    episodeOverride?: DhakaEpisode
+  ) => {
+    if (!streamUrl || !streamUrl.trim() || streamUrl.endsWith("/")) {
+      showToast({ text: `No playable video stream found for "${title}"`, type: "error" });
+      return;
+    }
+    const playerUrl = buildLocalStreamUrl(streamUrl);
+    setPlayerSource({
+      src: playerUrl,
+      title,
+      poster: backdropSource || null,
+    });
+
+    const episode = episodeOverride ?? activeEpisode;
+    addToWatchHistory({
+      id: movie?.id || encodeURIComponent(streamUrl),
+      title: movie?.title || title,
+      year: movie?.year,
+      quality: movie?.quality,
+      poster: movie?.poster,
+      backdrop: movie?.backdrop,
+      rating: movie?.rating,
+      serverUrl: movie?.serverUrl,
+      videoUrl: streamUrl,
+      category: movie?.category,
+      sourceServer: movie?.sourceServer,
+      isSeries,
+      seasonNumber: isSeries ? activeSeasonNumber : undefined,
+      seasonName: isSeries ? currentSeason?.seasonName : undefined,
+      episodeNumber: isSeries ? episode?.episodeNumber : undefined,
+      episodeTitle: isSeries ? episode?.title : undefined,
+    });
+  };
+
+  const handlePlayActiveInBrowser = () => {
     if (!movie) return;
     if (isSeries) {
       if (activeEpisode) {
-        playInVlc({
-          streamUrl: activeEpisode.streamUrl,
-          title: `${movie.title} S${activeSeasonNumber}E${activeEpisode.episodeNumber} - ${activeEpisode.title}`,
-          movie,
-          seasonNumber: activeSeasonNumber,
-          seasonName: currentSeason?.seasonName,
-          episodeNumber: activeEpisode.episodeNumber,
-          episodeTitle: activeEpisode.title,
-          onToast: showToast,
-        });
+        openBuiltInPlayer(
+          activeEpisode.streamUrl,
+          `${movie.title} S${activeSeasonNumber}E${activeEpisode.episodeNumber} - ${activeEpisode.title}`,
+          activeEpisode
+        );
       } else {
         const el = document.getElementById("episodes-section");
         if (el) {
@@ -448,13 +466,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         showToast({ text: "Please select an episode below to stream.", type: "error" });
       }
     } else {
-      const streamUrl = primaryStreamUrl;
-      playInVlc({
-        streamUrl,
-        title: primaryTitle,
-        movie,
-        onToast: showToast,
-      });
+      openBuiltInPlayer(primaryStreamUrl, primaryTitle);
     }
   };
 
@@ -565,9 +577,6 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         onSelectCategory={handleSelectCategory}
         onSearch={handleSearch}
         onSelectMovie={(m) => router.push(`/movie/${encodeURIComponent(m.id)}`)}
-        onPlayVlc={(streamUrl, title) =>
-          playInVlc({ streamUrl, title, movie, onToast: showToast })
-        }
         onHomeClick={() => router.push("/")}
       />
 
@@ -599,6 +608,9 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
           <img
             src={backdropSource}
             alt=""
+            decoding="async"
+            fetchPriority="high"
+            draggable={false}
             className="w-full h-full object-cover object-top opacity-35 scale-105 filter blur-xs sm:blur-none"
             onError={() => setBackdropError(true)}
           />
@@ -614,6 +626,18 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
       {/* 5. Main Content Container (Overlapping Backdrop) */}
       <div className="relative z-10 max-w-[1400px] w-full mx-auto px-4 sm:px-8 -mt-44 sm:-mt-64 md:-mt-72 flex-1 pb-36 sm:pb-24">
+        {/* Quick Back Button */}
+        <div className="mb-4">
+          <button
+            onClick={handleBack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/80 border border-white/10 hover:border-white/25 text-xs font-semibold text-neutral-200 hover:text-white backdrop-blur-md transition active:scale-95 cursor-pointer"
+            aria-label="Go back"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
+
         {/* Hero Card: 2-Column Poster + Details Header */}
         <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] lg:grid-cols-[280px_1fr] gap-5 sm:gap-8 items-start">
           
@@ -631,6 +655,8 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
               <img
                 src={movie.poster}
                 alt={movie.title}
+                decoding="async"
+                draggable={false}
                 className="w-full h-full object-cover"
                 onError={() => setImgError(true)}
               />
@@ -704,50 +730,27 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                 {movie.sourceServer || "Server 14"}
               </span>
 
-              <span className="text-neutral-600">•</span>
-              <button
-                type="button"
-                onClick={handleToggleNetworkMode}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border transition active:scale-95 cursor-pointer ${
-                  isEffectiveRelay
-                    ? "bg-purple-950/40 border-purple-500/30 text-purple-300 hover:bg-purple-900/50"
-                    : "bg-amber-950/40 border-amber-500/30 text-amber-300 hover:bg-amber-900/50"
-                }`}
-                title="Tap to switch network mode (Direct Wi-Fi vs Relay Tunnel)"
-              >
-                {isEffectiveRelay ? (
-                  <>
-                    <Shield className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                    <span>Data / Relay</span>
-                    <span className="text-[10px] text-purple-400/80 font-normal underline ml-0.5">Switch</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Direct Wi-Fi</span>
-                    <span className="text-[10px] text-amber-400/80 font-normal underline ml-0.5">Switch</span>
-                  </>
-                )}
-              </button>
             </div>
 
             {/* Mobile-Friendly Action Buttons */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1 min-w-0 max-w-full sm:flex-wrap">
-              {/* Primary 1-Click Play in VLC */}
+              {canStream && (
+                <>
+              {/* Primary: Watch in Built-in Browser Player */}
               <button
-                onClick={handlePlayActiveVlc}
+                onClick={handlePlayActiveInBrowser}
                 disabled={isSeries && loadingStreams}
                 className={`w-full sm:w-auto flex items-center justify-center gap-2.5 px-6 sm:px-8 py-3.5 rounded-xl text-white text-sm font-bold shadow-xl active:scale-95 transition min-h-[48px] cursor-pointer ${
                   isSeries && loadingStreams
                     ? "bg-neutral-800 text-neutral-400 cursor-not-allowed opacity-75"
-                    : "bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 shadow-orange-950/50"
+                    : "bg-gradient-to-r from-[#e50914] to-red-700 hover:from-red-600 hover:to-red-700 shadow-red-950/50"
                 }`}
                 title={
                   isSeries
                     ? activeEpisode
-                      ? `Stream S${activeSeasonNumber}:E${activeEpisode.episodeNumber} directly in VLC`
+                      ? `Watch S${activeSeasonNumber}:E${activeEpisode.episodeNumber} in the built-in player`
                       : "Select an episode below to stream"
-                    : "Stream directly in VLC (Mobile & Desktop)"
+                    : "Watch right here in the built-in player (MKV, MP4, HEVC & more)"
                 }
               >
                 {isSeries && loadingStreams ? (
@@ -757,13 +760,13 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                   </>
                 ) : (
                   <>
-                    <VlcIcon size={20} fill="#FFFFFF" className="shrink-0" />
+                    <Play className="w-5 h-5 fill-white shrink-0" />
                     <span className="font-bold tracking-wide">
                       {isSeries
                         ? activeEpisode
-                          ? `Play E${activeEpisode.episodeNumber} in VLC`
+                          ? `Watch E${activeEpisode.episodeNumber}`
                           : "Select Episode Below"
-                        : "Play in VLC"}
+                        : "Watch Now"}
                     </span>
                   </>
                 )}
@@ -787,6 +790,8 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                     {isSeries && activeEpisode ? `Download E${activeEpisode.episodeNumber}` : "Download"}
                   </span>
                 </a>
+              )}
+                </>
               )}
 
               {/* Secondary Actions Bar (Horizontally scrollable on mobile & drag-to-scroll on desktop) */}
@@ -841,50 +846,25 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                     <span>Trailer</span>
                   </button>
 
-                  {/* If TV Series: Season Playlist button */}
-                  {isSeries && currentSeason && (
-                    <a
-                      href={`/api/vlc/playlist?seasonUrl=${encodeURIComponent(currentSeason.folderUrl)}&title=${encodeURIComponent(`${movie.title} ${currentSeason.seasonName}`)}`}
-                      download
-                      className="shrink-0 px-4 py-3 sm:py-3.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/30 transition flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold min-h-[46px] active:scale-95 whitespace-nowrap"
-                      title={`Download full ${currentSeason.seasonName} M3U playlist for VLC`}
+                  {/* Movie-only: Copy Link (desktop app only) */}
+                  {canStream && !isSeries && primaryStreamUrl && (
+                    <button
+                      onClick={() => handleCopy(getFormattedUrl(primaryStreamUrl))}
+                      className="shrink-0 flex items-center justify-center gap-2 px-4 py-3 sm:py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white border border-white/10 transition min-h-[46px] text-xs sm:text-sm font-semibold whitespace-nowrap active:scale-95 cursor-pointer"
+                      title="Copy direct stream link"
                     >
-                      <ListVideo className="w-4 h-4 shrink-0" />
-                      <span>Playlist</span>
-                    </a>
-                  )}
-
-                  {/* Movie-only: Download M3U & Copy Link */}
-                  {!isSeries && (
-                    <>
-                      <a
-                        href={`/api/vlc/playlist?url=${encodeURIComponent(getFormattedUrl(primaryStreamUrl))}&title=${encodeURIComponent(primaryTitle)}`}
-                        download
-                        className="shrink-0 flex items-center justify-center gap-2 px-4 py-3 sm:py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white border border-white/10 transition min-h-[46px] text-xs sm:text-sm font-semibold whitespace-nowrap active:scale-95 cursor-pointer"
-                        title="Download .m3u playlist file"
-                      >
-                        <Download className="w-4 h-4 shrink-0" />
-                        <span>Playlist</span>
-                      </a>
-
-                      <button
-                        onClick={() => handleCopy(getFormattedUrl(primaryStreamUrl))}
-                        className="shrink-0 flex items-center justify-center gap-2 px-4 py-3 sm:py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white border border-white/10 transition min-h-[46px] text-xs sm:text-sm font-semibold whitespace-nowrap active:scale-95 cursor-pointer"
-                        title="Copy direct stream link"
-                      >
-                        {copiedUrl === getFormattedUrl(primaryStreamUrl) || copiedUrl === primaryStreamUrl ? (
-                          <>
-                            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                            <span className="text-emerald-400">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-4 h-4 shrink-0" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </>
+                      {copiedUrl === getFormattedUrl(primaryStreamUrl) || copiedUrl === primaryStreamUrl ? (
+                        <>
+                          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="text-emerald-400">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4 shrink-0" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
                   )}
 
                   {/* Trailing space for smooth end-of-scroll on mobile */}
@@ -892,6 +872,17 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                 </div>
               </div>
             </div>
+
+            {/* Catalog-only notice on remote builds (Vercel) */}
+            {!canStream && (
+              <div className="flex items-start sm:items-center gap-2.5 px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-xs text-neutral-300 text-left">
+                <Film className="w-4 h-4 text-[#e50914] shrink-0 mt-0.5 sm:mt-0" />
+                <span>
+                  Catalog preview only. Streaming and downloads are available in the
+                  DhakaFLIX desktop app.
+                </span>
+              </div>
+            )}
 
             {/* Storyline / Synopsis */}
             {movie.overview && (
@@ -911,7 +902,10 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         {/* EPISODE COLLECTION SECTION (for TV & Web Series)             */}
         {/* ============================================================ */}
         {isSeries && (
-          <section id="episodes-section" className="space-y-4 pt-8 mt-8 border-t border-white/10">
+          <section
+            id="episodes-section"
+            className="space-y-4 pt-8 mt-8 border-t border-white/10 scroll-mt-20"
+          >
             {/* Episodes Header + Season Tabs */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex items-center gap-3">
@@ -987,30 +981,38 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
             {!loadingStreams && currentEpisodes.length > 0 && (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                 {currentEpisodes.map((ep) => {
-                  const isPlaying = activeEpisode?.id === ep.id;
+                  const isPlaying = canStream && activeEpisode?.id === ep.id;
                   const epThumb = ep.still || movie.backdrop || movie.poster;
+
+                  const episodeTitle = `${movie.title} S${activeSeasonNumber}E${ep.episodeNumber} - ${ep.title}`;
 
                   const playCurrentEpisode = () => {
                     setSelectedEpisode(ep);
-                    playInVlc({
-                      streamUrl: ep.streamUrl,
-                      title: `${movie.title} S${activeSeasonNumber}E${ep.episodeNumber} - ${ep.title}`,
-                      movie,
-                      seasonNumber: activeSeasonNumber,
-                      seasonName: currentSeason?.seasonName,
-                      episodeNumber: ep.episodeNumber,
-                      episodeTitle: ep.title,
-                      onToast: showToast,
-                    });
+                    openBuiltInPlayer(ep.streamUrl, episodeTitle, ep);
                   };
 
                   return (
                     <div
                       key={ep.id}
-                      onClick={playCurrentEpisode}
-                      className={`group relative rounded-2xl border overflow-hidden flex flex-col transition cursor-pointer select-none ${
+                      onClick={canStream ? playCurrentEpisode : undefined}
+                      onKeyDown={
+                        canStream
+                          ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                playCurrentEpisode();
+                              }
+                            }
+                          : undefined
+                      }
+                      role={canStream ? "button" : undefined}
+                      tabIndex={canStream ? 0 : undefined}
+                      aria-label={canStream ? `Play ${episodeTitle}` : undefined}
+                      className={`group relative rounded-2xl border overflow-hidden flex flex-col transition ${
+                        canStream ? "cursor-pointer select-none" : ""
+                      } ${
                         isPlaying
-                          ? "bg-[#1f192b] border-purple-500/70 shadow-xl shadow-purple-950/40 ring-1 ring-purple-500/40"
+                          ? "bg-[#1f1416] border-[#e50914]/70 shadow-xl shadow-red-950/30 ring-1 ring-[#e50914]/40"
                           : "bg-[#151518] hover:bg-[#1c1c20] border-white/5 hover:border-white/20"
                       }`}
                     >
@@ -1022,6 +1024,8 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                             alt={ep.title}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             loading="lazy"
+                            decoding="async"
+                            draggable={false}
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center bg-white/5">
@@ -1045,18 +1049,20 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
                         {/* Playing Indicator */}
                         {isPlaying && (
-                          <div className="absolute bottom-2 left-2 bg-purple-600/95 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow flex items-center gap-1.5">
+                          <div className="absolute bottom-2 left-2 bg-[#e50914]/95 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow flex items-center gap-1.5">
                             <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
                             <span>Playing</span>
                           </div>
                         )}
 
-                        {/* Hover Play Button */}
-                        <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                          <div className="w-10 h-10 rounded-full bg-orange-600 text-white flex items-center justify-center shadow-xl transform group-hover:scale-110 transition-transform">
-                            <Play className="w-5 h-5 fill-white ml-0.5" />
+                        {/* Hover Play Button (desktop app only) */}
+                        {canStream && (
+                          <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <div className="w-10 h-10 rounded-full bg-[#e50914] text-white flex items-center justify-center shadow-xl transform group-hover:scale-110 transition-transform">
+                              <Play className="w-5 h-5 fill-white ml-0.5" />
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
 
                       {/* Episode Content */}
@@ -1078,70 +1084,61 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                             </p>
                           ) : (
                             <p className="text-[11px] text-neutral-500 font-medium">
-                              BDIX Fast Stream
+                              {canStream ? "BDIX Fast Stream" : "No overview available."}
                             </p>
                           )}
                         </div>
 
-                        {/* Episode Actions Footer */}
-                        <div className="flex items-center gap-1.5 pt-2 border-t border-white/5 mt-auto">
-                          {/* Play in VLC */}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              playCurrentEpisode();
-                            }}
-                            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold shadow-sm transition active:scale-95 cursor-pointer"
-                            title={`Play Episode ${ep.episodeNumber} in VLC`}
-                          >
-                            <VlcIcon size={12} fill="#FFFFFF" />
-                            <span>Play</span>
-                          </button>
+                        {/* Episode Actions Footer (desktop app only) */}
+                        {canStream && (
+                          <div className="flex items-center gap-1.5 pt-2 border-t border-white/5 mt-auto">
+                            {/* Play in Built-in Player */}
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                playCurrentEpisode();
+                              }}
+                              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-[#e50914] hover:bg-red-600 text-white text-[11px] font-bold shadow-sm transition active:scale-95 cursor-pointer"
+                              title={`Watch Episode ${ep.episodeNumber} in the built-in player`}
+                            >
+                              <Play className="w-3 h-3 fill-white" />
+                              <span>Play</span>
+                            </button>
 
-                          {/* Direct Video Download */}
-                          <a
-                            href={getDirectDownloadUrl(ep.streamUrl)}
-                            download
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              showToast({
-                                text: `Starting download for Episode ${ep.episodeNumber}...`,
-                                type: "success",
-                              });
-                            }}
-                            className="p-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
-                            title={`Download Episode ${ep.episodeNumber} (${ep.fileSize || "Video"})`}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </a>
+                            {/* Direct Video Download */}
+                            <a
+                              href={getDirectDownloadUrl(ep.streamUrl)}
+                              download
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                showToast({
+                                  text: `Starting download for Episode ${ep.episodeNumber}...`,
+                                  type: "success",
+                                });
+                              }}
+                              className="p-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
+                              title={`Download Episode ${ep.episodeNumber} (${ep.fileSize || "Video"})`}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </a>
 
-                          {/* Download M3U */}
-                          <a
-                            href={`/api/vlc/playlist?url=${encodeURIComponent(getFormattedUrl(ep.streamUrl))}&title=${encodeURIComponent(`${movie.title} S${activeSeasonNumber}E${ep.episodeNumber} - ${ep.title}`)}`}
-                            download
-                            onClick={(e) => e.stopPropagation()}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
-                            title={`Download .m3u playlist for Episode ${ep.episodeNumber}`}
-                          >
-                            <ListVideo className="w-3.5 h-3.5" />
-                          </a>
-
-                          {/* Copy Link */}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCopy(getFormattedUrl(ep.streamUrl));
-                            }}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
-                            title="Copy direct stream link"
-                          >
-                            {copiedUrl === getFormattedUrl(ep.streamUrl) || copiedUrl === ep.streamUrl ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
+                            {/* Copy Link */}
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCopy(getFormattedUrl(ep.streamUrl));
+                              }}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
+                              title="Copy direct stream link"
+                            >
+                              {copiedUrl === getFormattedUrl(ep.streamUrl) || copiedUrl === ep.streamUrl ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1154,7 +1151,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         {/* ============================================================ */}
         {/* MULTIPLE EDITIONS SECTION (for Standalone Movies)             */}
         {/* ============================================================ */}
-        {!isSeries && streams.length > 1 && (
+        {canStream && !isSeries && streams.length > 1 && (
           <section className="space-y-3 pt-8 mt-8 border-t border-white/10">
             <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400 flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-[#e50914]" />
@@ -1185,17 +1182,11 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
                   <div className="flex items-center gap-2 shrink-0">
                     <button
-                      onClick={() =>
-                        playInVlc({
-                          streamUrl: stream.streamUrl,
-                          title: movie.title,
-                          movie,
-                          onToast: showToast,
-                        })
-                      }
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold transition active:scale-95 cursor-pointer"
+                      onClick={() => openBuiltInPlayer(stream.streamUrl, movie.title)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#e50914] hover:bg-red-600 text-white text-xs font-bold transition active:scale-95 cursor-pointer"
+                      title="Watch in the built-in player"
                     >
-                      <VlcIcon size={14} fill="#FFFFFF" />
+                      <Play className="w-3.5 h-3.5 fill-white" />
                       <span>Play</span>
                     </button>
 
@@ -1256,6 +1247,12 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
           </div>
         </div>
       )}
+      {/* 7. Built-in Browser Video Player Overlay */}
+      <VideoPlayerModal
+        key={playerSource?.src ?? "closed"}
+        source={playerSource}
+        onClose={() => setPlayerSource(null)}
+      />
     </div>
   );
 }
