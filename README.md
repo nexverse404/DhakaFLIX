@@ -5,244 +5,132 @@
 </p>
 
 <p align="center">
-  <strong>An open-source user interface for enhancing the media browsing experience for users whose ISP provides access to DhakaFLIX BDIX servers.</strong>
+  <strong>An open-source media browser for users whose ISP provides access to DhakaFLIX BDIX servers.</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Next.js-16.4-black?style=for-the-badge&logo=next.js" alt="Next.js" />
   <img src="https://img.shields.io/badge/React-19.3-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/TypeScript-5.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2" />
+  <img src="https://img.shields.io/badge/TypeScript-5.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5" />
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
-  <img src="https://img.shields.io/badge/VLC_Media_Player-1--Click-FF8800?style=for-the-badge&logo=vlc-media-player&logoColor=white" alt="VLC" />
 </p>
 
 ---
 
 > [!IMPORTANT]
-> **What this project is:** DhakaFLIX is **strictly a client-side frontend / user interface**. It does **not** host, store, mirror, distribute, or stream any copyrighted media. It was created purely to enhance the viewing and browsing experience for users whose local Internet Service Provider (ISP) in Bangladesh already provides direct access to the local DhakaFLIX BDIX media servers (`172.16.50.x`).
+> **What this project is:** DhakaFLIX is a client-side user interface. It does **not** host, store, mirror, distribute, or stream any copyrighted media. It helps users browse media on the local DhakaFLIX BDIX servers (`172.16.50.x`) provided by their ISP in Bangladesh.
 
 ---
 
-## 📖 Why DhakaFLIX?
+## Two ways to run DhakaFLIX
 
-Many internet service providers in Bangladesh connect to high-speed **BDIX (Bangladesh Internet Exchange)** intranet servers (such as DhakaFLIX at `172.16.50.x`). While these servers offer high-speed intranet bandwidth, the default user experience is barebones:
+### 1. Desktop app (Tauri)
 
-| Default ISP Server Experience | With DhakaFLIX Frontend |
-| :--- | :--- |
-| Raw Apache / `h5ai` directory tables | 🎬 Modern, Netflix-style cinematic interface |
-| Cryptic folder names (`Movie.Name.2025.1080p.x264...`) | ✨ Clean titles, release years, and quality badges |
-| No posters, synopsis, or cast info | 🖼️ High-res TMDb posters, backdrops, and ratings |
-| No search functionality across servers | 🔍 Instant sub-millisecond global multi-server search |
-| Manual copy-pasting of stream URLs into media players | 🚀 1-Click native playback in VLC (Desktop, Android, iOS) |
-| Hard to follow multi-season TV episodes | 📺 Organized TV series browser with season/episode breakdown |
+The desktop app runs on the user's PC. It uses the Next.js server bundled inside the app, so the app works offline from the public internet. It has a built-in video player for MKV, MP4, HEVC, AV1, and other common formats. VLC is not used.
 
-DhakaFLIX acts as a **presentation and navigation layer** on top of your existing ISP access. It crawls the directory structure, organizes items into modular catalogs, fetches official metadata via The Movie Database (TMDb) API, and gives you a modern, enjoyable way to browse what's available on your local network.
+- The bundled local server runs on a free `127.0.0.1` port.
+- Folder lists and video playback go through local-only routes on the same PC (`/api/local/list` and `/api/local/stream`). These routes reject requests from public hosts.
+- The built-in player uses [movi-player](https://www.npmjs.com/package/movi-player) (FFmpeg WASM + WebCodecs). The wasm file is served locally from `public/movi.wasm`.
+- Downloads link directly to the original DhakaFLIX file URL.
 
----
+Requirements on the PC:
 
-## ⚡ Network Access Requirement
+- [Node.js](https://nodejs.org) 20 or newer (the desktop app starts the local server with `node`)
+- [Rust](https://rustup.rs) 1.92 or newer and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
+- A connection to the BDIX network (`172.16.50.x`)
 
-```
-                  ┌───────────────────────────────┐
-                  │    DhakaFLIX Web Interface    │ (Hosted on Vercel / Localhost)
-                  │   (Metadata, Posters, Search) │
-                  └───────────────┬───────────────┘
-                                  │
-          ┌───────────────────────┴───────────────────────┐
-          │                                               │
-   [Your ISP has BDIX Access]                  [No BDIX ISP Access]
-          │                                               │
-          ▼                                               ▼
-✅ Videos stream directly at high speed         ⚠️ UI & metadata load normally,
-   from local DhakaFLIX storage IPs               but video streams will not play
-   (e.g., 172.16.50.14)                           (Requires connection to a peered ISP)
-```
-
-> **Direct playback requires that your current internet connection is routed through an ISP that peers with the DhakaFLIX BDIX network.** If you are on an unpeered ISP, mobile data, or outside Bangladesh, you can explore the catalog and metadata, but the video files themselves will not load.
-
----
-
-## ✨ Features
-
-- 🎨 **Modern Cinema UI**: Built with Next.js 16 (Turbopack) and Tailwind CSS v4, featuring a dynamic hero spotlight carousel, horizontal media rails, and responsive mobile bottom navigation.
-- ⚡ **Instant 0ms Catalog**: The catalog is organized into lightweight, modular JSON files with a 274KB curated `home.json` payload, ensuring the interface opens instantly without loading huge data blobs.
-- 🚀 **1-Click VLC Playback**:
-  - **Desktop (Localhost)**: Launches VLC directly via local process runner.
-  - **Desktop (Production)**: Deep-links via custom `vlc://` protocol handler with RFC 3986 path encoding.
-  - **Mobile (Android & iOS)**: Launches VLC Mobile app directly via native intent schemes and protocol links.
-  - **Universal Fallback**: Generates dynamic `.m3u` playlist files compatible with VLC, MPV, PotPlayer, and IINA.
-- 📺 **TV & Web Series Browser**: Pre-indexed seasons and episodes with clean episode numbering, file sizes, and direct streams.
-- 🔍 **Instant Global Search**: Search titles and categories across all connected storage servers with real-time autocomplete suggestions.
-- 🎬 **TMDb Metadata**: Automatically pulls official artwork, backdrops, ratings, overviews, and official YouTube trailers.
-- 🔄 **Automated Daily Sync**: Built-in script (`scripts/sync-catalog.ts`) to crawl connected BDIX servers for new uploads, enrich them with TMDb data, and keep the catalog up to date.
-
----
-
-## 🏗️ Storage Server Topology
-
-DhakaFLIX indexes the following local BDIX storage nodes:
-
-| Storage Node | Network Address | Indexed Sections |
-| :--- | :--- | :--- |
-| **Server 14** | `http://172.16.50.14` | English Movies (1080p), Hindi Cinema, South Movies, South Dubbed, Animation (1080p), IMDb Top 250 |
-| **Server 7** | `http://172.16.50.7` | English Movies (720p), Kolkata Bangla Cinema, Foreign Language, 3D Movies |
-| **Server 12** | `http://172.16.50.12` | TV & Web Series (Alphabetical & Numerical Folders) |
-| **Server 10** | `http://172.16.50.10` | Anime & Cartoon Series, Documentaries, WWE & AEW Wrestling |
-| **Server 8** | `http://172.16.50.8` | PC Games, Software Distributions |
-
----
-
-## 📂 Project Structure
-
-```plaintext
-DhakaFLIX/
-├── app/
-│   ├── api/
-│   │   ├── dhakaflix/catalog/   # Modular category catalog API with pagination
-│   │   ├── media/streams/       # Direct stream & TV season/episode resolver
-│   │   ├── media/trailer/       # Official YouTube trailer lookup
-│   │   ├── search/              # Multi-server global search endpoint
-│   │   └── vlc/                 # VLC 1-click play, .m3u playlist, and setup script
-│   ├── globals.css              # Tailwind CSS styles & theme
-│   ├── layout.tsx               # Root layout & theme provider
-│   ├── manifest.ts              # PWA web app manifest
-│   └── page.tsx                 # Main application page
-├── components/
-│   ├── back-to-top.tsx          # Smooth back-to-top button
-│   ├── hero-slider.tsx          # Spotlight banner slider
-│   ├── home-media-rail.tsx      # Horizontal scrolling media rails
-│   ├── mobile-nav-bar.tsx       # Bottom navigation for mobile
-│   ├── movie-grid-card.tsx      # Media card with poster, badges & hover actions
-│   ├── movie-poster-placeholder.tsx # Graceful poster placeholder
-│   ├── site-header.tsx          # Header with category dropdowns & live search
-│   ├── stream-modal.tsx         # Details modal, season/episode list & VLC launcher
-│   ├── theme-provider.tsx       # Dark mode provider
-│   └── vlc-icon.tsx             # VLC icon component
-├── hooks/
-│   └── use-scroll-lock.ts       # Body scroll lock hook for modal/drawers
-├── lib/
-│   ├── catalog-store.ts         # Modular catalog loader & search engine
-│   ├── dhakaflix.ts             # BDIX scraper, parser & stream resolution logic
-│   ├── tmdb.ts                  # The Movie Database (TMDb) client
-│   └── utils.ts                 # Styling utilities
-├── public/
-│   ├── catalog/                 # Pre-indexed category JSON catalogs & home.json
-│   ├── icon.svg                 # Vector favicons
-│   └── logo.svg                 # DhakaFLIX logomark
-├── scripts/
-│   ├── sync-catalog.ts          # Incremental BDIX crawler & TMDb enricher
-│   ├── sync-daemon.mjs          # Sync background daemon
-│   ├── run-daily-sync.bat       # Windows Task Scheduler batch runner
-│   └── setup-daily-sync.ps1     # Windows Task Scheduler installer
-├── .env.example                 # Environment variable template
-├── package.json                 # Project dependencies & scripts
-└── tsconfig.json                # TypeScript compiler config
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-- [Node.js](https://nodejs.org/) (version 20 or newer)
-- [npm](https://www.npmjs.com/) or [bun](https://bun.sh/)
-- [VLC Media Player](https://www.videolan.org/vlc/)
-- A free [TMDb API Key](https://www.themoviedb.org/settings/api) (for posters, ratings, and synopses)
-
-### Installation
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/SafinBhuiyan/DhakaFLIX.git
-   cd DhakaFLIX
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Configure environment:**
-   ```bash
-   cp .env.example .env
-   ```
-   Add your TMDb API key to `.env`:
-   ```env
-   TMDB_API_KEY=your_tmdb_api_key_here
-   NEXT_PUBLIC_TMDB_API_KEY=your_tmdb_api_key_here
-   ```
-
-4. **Run the local development server:**
-   ```bash
-   npm run dev
-   ```
-   Visit [http://localhost:3000](http://localhost:3000) in your browser.
-
----
-
-## ⚡ 1-Click VLC Playback Setup
-
-To avoid manually copying stream links into media players, DhakaFLIX supports direct 1-click playback:
-
-### Desktop (Windows)
-1. Run the one-time helper script generated by DhakaFLIX:
-   ```
-   http://localhost:3000/api/vlc/setup
-   ```
-   *(Or click "Setup 1-Click VLC" in the header navigation).*
-2. This registers the `vlc://` custom protocol handler in Windows to launch VLC with RFC 3986-sanitized URLs.
-3. Clicking **"Play in VLC"** on any title will immediately open the video in VLC Media Player.
-
-### Mobile (Android & iOS)
-- On Android, clicking **"Play in VLC"** invokes an Android Intent directly into the VLC app (`org.videolan.vlc`).
-- On iOS, it uses the `vlc://` mobile scheme.
-
-### Universal Playlist (.m3u)
-- You can always click **"M3U"** in the stream modal to download an `.m3u` playlist file that opens in any desktop or mobile media player (VLC, MPV, PotPlayer, IINA).
-
----
-
-## 🔄 Daily Catalog Synchronization
-
-To update the catalog with new releases uploaded to the DhakaFLIX storage servers:
+Commands:
 
 ```bash
-# Sync new releases locally
-npm run sync
-
-# Sync and push changes to GitHub
-npm run sync:daily
+npm install
+npm run tauri:dev     # Run the desktop app in development
+npm run tauri:build   # Build the desktop installer
 ```
 
-### Windows Automated Task (Runs Daily at 4:00 AM)
+### 2. Web / Vercel (catalog only)
 
-Run the setup script in an Administrator PowerShell window:
+The web build builds and runs on Vercel without any changes. On public hosts, DhakaFLIX shows the catalog details only. Watch, download, and stream actions are hidden. Vercel cannot reach the private `172.16.50.x` BDIX network, so streaming is available only in the desktop app or on `http://localhost:3000` on a PC in the BDIX network.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-daily-sync.ps1
+```bash
+npm run build
 ```
 
 ---
 
-## 🛠️ Available Scripts
+## Features
 
-| Command | Description |
-| :--- | :--- |
-| `npm run dev` | Starts Next.js development server with Turbopack |
-| `npm run build` | Builds optimized production bundle |
-| `npm run start` | Runs production server |
-| `npm run lint` | Runs ESLint |
-| `npm run typecheck` | Checks TypeScript types |
-| `npm run sync` | Runs incremental BDIX catalog synchronization |
-| `npm run sync:daily` | Syncs catalog and pushes to GitHub |
-| `npm run sync:daemon` | Runs catalog synchronization daemon |
+- Browse a static catalog of movies and TV series from `public/catalog/*.json`
+- Search across all catalog sections with instant suggestions
+- Movie and series detail pages with TMDb posters, backdrops, overviews, and trailers
+- Watchlist and watch history stored in the browser (`localStorage`)
+- Built-in desktop player with Range-based seeking through the local server
+- Responsive dark UI with a mobile bottom navigation bar
 
 ---
 
-## 🛡️ Disclaimer
+## Scripts
 
-- **DhakaFLIX is an independent, open-source user interface.**
-- **No media hosting:** This project does not host, store, stream, or distribute any video, audio, or binary media files.
-- **Access dependency:** All stream links point to internal BDIX intranet IP addresses (`172.16.50.x`) operated by local network providers. Streaming is only possible if your ISP already routes traffic to these servers.
-- **Copyright & Trademarks:** All movie titles, descriptions, and poster artwork are provided by The Movie Database (TMDb) via their public API. All copyrights belong to their respective owners.
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start Next.js on `0.0.0.0:3000` |
+| `npm run build` | Build the web app for Vercel and normal hosting |
+| `npm run test` | Run the unit tests with Node's test runner |
+| `npm run typecheck` | Run TypeScript checks |
+| `npm run lint` | Run ESLint |
+| `npm run tauri:dev` | Run the Tauri desktop app in development |
+| `npm run build:tauri` | Build the Next standalone server into `src-tauri/next-server` |
+| `npm run tauri:build` | Build the Tauri desktop installer |
+| `npm run sync` | Rebuild the static catalog snapshots from DhakaFLIX (needs BDIX access) |
+
+Rust checks for the desktop shell:
+
+```bash
+cd src-tauri
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+---
+
+## Project structure
+
+```
+app/
+  api/
+    dhakaflix/catalog/     # Paginated catalog snapshots (home + categories)
+    search/                # Catalog search
+    media/                 # Movie details, trailer, TMDb lists
+    local/list/            # Local-only DhakaFLIX folder listing proxy
+    local/stream/[...path] # Local-only video stream proxy with Range support
+  movie/[id]/              # Movie and series details page
+  page.tsx                 # Home, category grid, and search page
+components/                # Header, hero slider, rails, cards, built-in player
+lib/
+  app-mode.ts              # Detects the desktop app / localhost mode
+  dhakaflix-client.ts      # Client-side folder and episode scanning
+  local-proxy.ts           # Local host and DhakaFLIX URL validation
+  relay-config.ts          # Download and local stream URL helpers
+  catalog-store.ts         # Catalog file reads with caching
+  user-store.ts            # Watchlist and watch history (localStorage)
+src-tauri/                 # Tauri v2 desktop shell (Rust)
+  src/main.rs              # Starts the bundled local server and opens the window
+  ui/index.html            # Startup loading screen
+  tauri.conf.json          # Tauri app configuration
+scripts/build-tauri.mjs    # Builds and copies the standalone server for Tauri
+tests/                     # Unit tests for URL and host helpers
+public/catalog/            # Static catalog snapshots
+```
+
+---
+
+## Environment variables
+
+Copy `.env.example` to `.env.local` and set your TMDb API key if you run catalog sync scripts or want your own trailer lookups. The app works without a key for basic browsing.
+
+---
+
+## License
+
+See the repository license. DhakaFLIX is an unofficial interface and is not affiliated with DhakaFLIX or any ISP.
