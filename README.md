@@ -48,11 +48,9 @@ npm run tauri:dev     # Run the desktop app in development
 npm run tauri:build   # Build the desktop installer
 ```
 
-Desktop release builds for Windows, Linux, and macOS are available through
-the **Build Desktop Apps** GitHub Actions workflow. Run the workflow manually,
-or push a `v*` tag to create draft installers for all three platforms. Native
-macOS builds include both Intel and Apple Silicon binaries in a universal
-app.
+Desktop release builds for Windows and Linux are available through the
+**Build Desktop Apps** GitHub Actions workflow. Run the workflow manually, or
+push a `v*` tag to create a draft installer release for both platforms.
 
 ### 2. Web / Vercel (catalog only)
 
