@@ -65,7 +65,8 @@ export function MovieGridCard({ movie, onSelectMovie }: MovieGridCardProps) {
 
         {/* Quality Badge */}
         <div className="absolute top-2 left-2 z-10 pointer-events-none">
-          <span className="bg-[#e50914] text-white text-[10px] font-bold px-2 py-0.5 rounded-md shadow-md">
+          <span className="inline-flex items-center gap-1.5 bg-black/70 backdrop-blur-sm text-white/95 text-[10px] font-semibold px-2 py-0.5 rounded-md border border-white/10 shadow-md">
+            <span className="w-1 h-1 rounded-full bg-[#e50914]" aria-hidden="true" />
             {movie.quality}
           </span>
         </div>

@@ -32,9 +32,9 @@ import {
   CatalogMovieWithSeasons,
 } from "@/lib/dhakaflix-client";
 import {
-  formatStreamUrl,
-  getDirectDownloadUrl,
+  unwrapStreamUrl,
   buildLocalStreamUrl,
+  buildLocalDownloadUrl,
 } from "@/lib/relay-config";
 
 function YoutubeIcon({ className = "w-4 h-4", ...props }: React.SVGProps<SVGSVGElement>) {
@@ -164,10 +164,6 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       e.stopPropagation();
       hasMovedSeasonsRef.current = false;
     }
-  };
-
-  const getFormattedUrl = (url: string) => {
-    return formatStreamUrl(url);
   };
 
   const handleDownloadClick = (
@@ -603,7 +599,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       )}
 
       {/* 4. Cinematic Ambient Backdrop Banner */}
-      <div className="relative w-full h-[340px] sm:h-[460px] md:h-[520px] overflow-hidden select-none">
+      <div className="relative w-full h-[250px] sm:h-[430px] md:h-[500px] overflow-hidden select-none">
         {backdropSource && !backdropError ? (
           <img
             src={backdropSource}
@@ -625,7 +621,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       </div>
 
       {/* 5. Main Content Container (Overlapping Backdrop) */}
-      <div className="relative z-10 max-w-[1400px] w-full mx-auto px-4 sm:px-8 -mt-44 sm:-mt-64 md:-mt-72 flex-1 pb-36 sm:pb-24">
+      <div className="relative z-10 max-w-[1400px] w-full mx-auto px-4 sm:px-8 -mt-32 sm:-mt-60 md:-mt-72 flex-1 pb-36 sm:pb-24">
         {/* Quick Back Button */}
         <div className="mb-4">
           <button
@@ -750,7 +746,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                     ? activeEpisode
                       ? `Watch S${activeSeasonNumber}:E${activeEpisode.episodeNumber} in the built-in player`
                       : "Select an episode below to stream"
-                    : "Watch right here in the built-in player (MKV, MP4, HEVC & more)"
+                    : "Watch right here in the built-in player (MKV, MP4, HEVC/H.265, 4K & 8K)"
                 }
               >
                 {isSeries && loadingStreams ? (
@@ -775,7 +771,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
               {/* Direct Download Video Button */}
               {primaryStreamUrl && (!isSeries || activeEpisode) && (
                 <a
-                  href={getDirectDownloadUrl(primaryStreamUrl)}
+                  href={buildLocalDownloadUrl(primaryStreamUrl)}
                   download
                   onClick={(e) => handleDownloadClick(e, primaryTitle)}
                   className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 sm:px-6 py-3.5 rounded-xl bg-neutral-800/90 hover:bg-neutral-700 text-white text-sm font-bold border border-white/10 hover:border-white/20 transition min-h-[48px] active:scale-95 shadow-lg shadow-black/40 cursor-pointer shrink-0"
@@ -849,11 +845,11 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                   {/* Movie-only: Copy Link (desktop app only) */}
                   {canStream && !isSeries && primaryStreamUrl && (
                     <button
-                      onClick={() => handleCopy(getFormattedUrl(primaryStreamUrl))}
+                      onClick={() => handleCopy(unwrapStreamUrl(primaryStreamUrl))}
                       className="shrink-0 flex items-center justify-center gap-2 px-4 py-3 sm:py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white border border-white/10 transition min-h-[46px] text-xs sm:text-sm font-semibold whitespace-nowrap active:scale-95 cursor-pointer"
                       title="Copy direct stream link"
                     >
-                      {copiedUrl === getFormattedUrl(primaryStreamUrl) || copiedUrl === primaryStreamUrl ? (
+                      {copiedUrl === unwrapStreamUrl(primaryStreamUrl) || copiedUrl === primaryStreamUrl ? (
                         <>
                           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
                           <span className="text-emerald-400">Copied</span>
@@ -998,6 +994,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                       onKeyDown={
                         canStream
                           ? (e) => {
+                              if (e.target !== e.currentTarget) return;
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
                                 playCurrentEpisode();
@@ -1107,7 +1104,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
                             {/* Direct Video Download */}
                             <a
-                              href={getDirectDownloadUrl(ep.streamUrl)}
+                              href={buildLocalDownloadUrl(ep.streamUrl)}
                               download
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1126,12 +1123,12 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleCopy(getFormattedUrl(ep.streamUrl));
+                                handleCopy(unwrapStreamUrl(ep.streamUrl));
                               }}
                               className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
                               title="Copy direct stream link"
                             >
-                              {copiedUrl === getFormattedUrl(ep.streamUrl) || copiedUrl === ep.streamUrl ? (
+                              {copiedUrl === unwrapStreamUrl(ep.streamUrl) || copiedUrl === ep.streamUrl ? (
                                 <Check className="w-3.5 h-3.5 text-emerald-400" />
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />

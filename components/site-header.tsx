@@ -130,6 +130,7 @@ export function SiteHeader({
     if (q.length < 2) {
       setSuggestions([]);
       setShowDropdown(false);
+      setLoadingSuggestions(false);
       return;
     }
 

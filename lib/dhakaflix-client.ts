@@ -268,30 +268,22 @@ export async function resolveClientStreams(movie: CatalogMovie): Promise<DhakaFl
   return streams;
 }
 
-async function collectVideosFromFolder(
-  folderHref: string
-): Promise<Array<{ entry: DhakaDirEntry; nestedName?: string }>> {
+async function collectVideosFromFolder(folderHref: string): Promise<DhakaDirEntry[]> {
   const entries = await fetchDhakaDirectory(folderHref);
   const directVideos = entries.filter((entry) => !entry.isFolder && VIDEO_EXTENSIONS.test(entry.name));
-  if (directVideos.length > 0) {
-    return directVideos.map((entry) => ({ entry }));
-  }
+  if (directVideos.length > 0) return directVideos;
 
   // Some season folders hold one more level of folders before the episode files.
   const subFolders = entries.filter((entry) => entry.isFolder);
   if (subFolders.length === 0) return [];
 
-  const nested: Array<{ entry: DhakaDirEntry; nestedName?: string }> = [];
   const results = await Promise.all(
     subFolders.map(async (subFolder) => {
       const subEntries = await fetchDhakaDirectory(subFolder.href);
-      return subEntries
-        .filter((entry) => !entry.isFolder && VIDEO_EXTENSIONS.test(entry.name))
-        .map((entry) => ({ entry, nestedName: subFolder.name }));
+      return subEntries.filter((entry) => !entry.isFolder && VIDEO_EXTENSIONS.test(entry.name));
     })
   );
-  for (const list of results) nested.push(...list);
-  return nested;
+  return results.flat();
 }
 
 /**
@@ -326,7 +318,7 @@ export async function resolveClientSeasons(movie: CatalogMovieWithSeasons): Prom
     seasonNumber: number;
     seasonName: string;
     folderUrl: string;
-    videos: Array<{ entry: DhakaDirEntry; nestedName?: string }>;
+    videos: DhakaDirEntry[];
   }> = [];
 
   if (seasonFolders.length > 0) {
@@ -350,7 +342,7 @@ export async function resolveClientSeasons(movie: CatalogMovieWithSeasons): Prom
         seasonNumber: number;
         seasonName: string;
         folderUrl: string;
-        videos: Array<{ entry: DhakaDirEntry; nestedName?: string }>;
+        videos: DhakaDirEntry[];
         names: Set<string>;
       }
     >();
@@ -389,7 +381,7 @@ export async function resolveClientSeasons(movie: CatalogMovieWithSeasons): Prom
       seasonNumber: 1,
       seasonName: "Season 1",
       folderUrl: seriesFolder,
-      videos: rootVideos.map((entry) => ({ entry })),
+      videos: rootVideos,
     });
   }
 
@@ -402,27 +394,27 @@ export async function resolveClientSeasons(movie: CatalogMovieWithSeasons): Prom
 
   const seasons: DhakaSeason[] = groups.map((group) => {
     const sortedVideos = [...group.videos].sort((a, b) => {
-      const epA = parseEpisodeNumber(a.entry.name, 0);
-      const epB = parseEpisodeNumber(b.entry.name, 0);
+      const epA = parseEpisodeNumber(a.name, 0);
+      const epB = parseEpisodeNumber(b.name, 0);
       if (epA !== epB) return epA - epB;
-      return a.entry.name.localeCompare(b.entry.name, undefined, { numeric: true });
+      return a.name.localeCompare(b.name, undefined, { numeric: true });
     });
 
     const episodes: DhakaEpisode[] = sortedVideos.map((video, index) => {
-      const episodeNumber = parseEpisodeNumber(video.entry.name, index + 1);
+      const episodeNumber = parseEpisodeNumber(video.name, index + 1);
       const meta = metaByEpisode.get(`${group.seasonNumber}-${episodeNumber}`);
       return {
-        id: toBase64Url(video.entry.href),
+        id: toBase64Url(video.href),
         episodeNumber,
         seasonNumber: group.seasonNumber,
         title: meta?.title || `Episode ${episodeNumber}`,
         overview: meta?.overview || "",
         still: meta?.still || null,
         voteAverage: meta?.voteAverage,
-        fileName: video.entry.name,
-        streamUrl: video.entry.href,
-        fileSize: formatBytes(video.entry.size) || meta?.fileSize || "",
-        date: video.entry.date || meta?.date,
+        fileName: video.name,
+        streamUrl: video.href,
+        fileSize: formatBytes(video.size) || meta?.fileSize || "",
+        date: video.date || meta?.date,
       };
     });
 

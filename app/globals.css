@@ -54,24 +54,6 @@
   --radius: 0.5rem;
 }
 
-.dark {
-  --background: #0d0d0e;
-  --foreground: #e5e5e5;
-  --card: #151516;
-  --card-foreground: #ffffff;
-  --primary: #e50914;
-  --primary-foreground: #ffffff;
-  --secondary: #1f1f21;
-  --secondary-foreground: #ffffff;
-  --muted: #1c1c1e;
-  --muted-foreground: #8e8e93;
-  --accent: #262629;
-  --accent-foreground: #ffffff;
-  --border: rgba(255, 255, 255, 0.08);
-  --input: rgba(255, 255, 255, 0.12);
-  --ring: #e50914;
-}
-
 @layer base {
   * {
     @apply border-border;

@@ -6,9 +6,9 @@ import {
   parseDhakaUrl,
 } from "../lib/local-proxy";
 import {
+  buildLocalDownloadUrl,
   buildLocalListUrl,
   buildLocalStreamUrl,
-  getDirectDownloadUrl,
   unwrapStreamUrl,
 } from "../lib/relay-config";
 
@@ -46,8 +46,15 @@ test("stream URLs unwrap and stay on DhakaFLIX", () => {
   const wrapped = "http://localhost:3000/api/stream?url=http%3A%2F%2F172.16.50.14%2FMovie%2Fmovie.mkv";
   assert.equal(unwrapStreamUrl(wrapped), "http://172.16.50.14/Movie/movie.mkv");
   assert.equal(
-    getDirectDownloadUrl("http://172.16.50.14/Movie/movie.mkv"),
+    unwrapStreamUrl("http://172.16.50.14/Movie/movie.mkv"),
     "http://172.16.50.14/Movie/movie.mkv"
+  );
+  // Escaped characters in the file path must not be decoded a second time.
+  const encodedFile =
+    "http://localhost:3000/api/local/stream/x.mkv?url=http%3A%2F%2F172.16.50.14%2FMovie%2520%282025%29%2Fmy%2520file.mkv";
+  assert.equal(
+    unwrapStreamUrl(encodedFile),
+    "http://172.16.50.14/Movie%20(2025)/my%20file.mkv"
   );
 });
 
@@ -59,8 +66,7 @@ test("local list and stream URLs use same-origin proxy routes", () => {
   );
 
   const file = "http://172.16.50.14/DHAKA-FLIX-14/Movie (2025)/Movie.2025.1080p.mkv";
-  assert.equal(
-    buildLocalStreamUrl(file),
-    `/api/local/stream/${encodeURIComponent("Movie.2025.1080p.mkv")}?url=${encodeURIComponent(file)}`
-  );
+  const streamUrl = `/api/local/stream/${encodeURIComponent("Movie.2025.1080p.mkv")}?url=${encodeURIComponent(file)}`;
+  assert.equal(buildLocalStreamUrl(file), streamUrl);
+  assert.equal(buildLocalDownloadUrl(file), `${streamUrl}&download=1`);
 });

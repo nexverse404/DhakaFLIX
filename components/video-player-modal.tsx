@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import type { MoviElement } from "movi-player/react/slim";
 import { X, Play, AlertTriangle, Loader2 } from "lucide-react";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 
@@ -33,11 +34,13 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
   const [errorInfo, setErrorInfo] = useState<{
     title?: string | null;
     message?: string | null;
+    canTrySoftware?: boolean;
   } | null>(null);
 
   // Set to true when the player reports it can show frames.
   const progressRef = useRef(false);
   const readyCleanupRef = useRef<(() => void) | null>(null);
+  const playerRef = useRef<MoviElement | null>(null);
 
   const isMixedContent =
     typeof window !== "undefined" &&
@@ -64,6 +67,7 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
     return () => {
       readyCleanupRef.current?.();
       readyCleanupRef.current = null;
+      playerRef.current = null;
     };
   }, []);
 
@@ -92,8 +96,9 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
     return () => clearTimeout(timer);
   }, [source, attempt, isMixedContent]);
 
-  const handleReady = useCallback((el: HTMLElement) => {
+  const handleReady = useCallback((el: MoviElement) => {
     readyCleanupRef.current?.();
+    playerRef.current = el;
     const markProgress = () => {
       progressRef.current = true;
       setConnecting(false);
@@ -111,6 +116,23 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
     progressRef.current = true;
     setConnecting(false);
     setErrorInfo(null);
+  }, []);
+
+  // Fallback for heavy files (8K, 10-bit HEVC) whose hardware decoder fails.
+  const handleTrySoftware = useCallback(() => {
+    const player = playerRef.current;
+    if (!player) return;
+    setErrorInfo(null);
+    progressRef.current = false;
+    setConnecting(true);
+    void player.enableSoftwareDecoding().catch((err) => {
+      console.error("Software decoding failed:", err);
+      setConnecting(false);
+      setErrorInfo({
+        title: "Software decoding failed",
+        message: "The switch to software decoding did not work. Close the player and try again.",
+      });
+    });
   }, []);
 
   if (!source) return null;
@@ -144,8 +166,12 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden lg:inline text-[11px] text-neutral-500">
-            Press Esc to close
+          <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-neutral-500">
+            Press
+            <kbd className="px-1.5 py-0.5 rounded border border-white/15 bg-white/5 font-mono text-[10px] text-neutral-300">
+              Esc
+            </kbd>
+            to close
           </span>
           <button
             onClick={onClose}
@@ -160,7 +186,7 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
 
       {/* Player Stage */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4">
-        <div className="relative w-full max-w-6xl max-h-full aspect-video flex items-center justify-center rounded-xl overflow-hidden bg-black ring-1 ring-white/10 shadow-2xl shadow-black">
+        <div className="relative w-full max-w-7xl max-h-full aspect-video flex items-center justify-center rounded-xl overflow-hidden bg-black ring-1 ring-white/10 shadow-2xl shadow-black">
           {source.src && !isMixedContent ? (
             <MoviPlayer
               key={attempt}
@@ -170,6 +196,11 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
               controls
               autoplay
               playsinline
+              smoothwarning
+              nolinkwarning
+              subtitlepicker
+              persist="volume speed audiolang subtitlelang"
+              persistkey="dhakaflix"
               theme="dark"
               themecolor="#e50914"
               wasmurl="/movi.wasm"
@@ -217,7 +248,15 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
                 This player loads the video through the local DhakaFLIX app on this PC,
                 so this PC must be on the BDIX network.
               </p>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {!isMixedContent && errorInfo?.canTrySoftware && (
+                  <button
+                    onClick={handleTrySoftware}
+                    className="px-4 py-2 rounded-lg bg-[#e50914] hover:bg-red-600 text-white text-xs font-bold transition active:scale-95 cursor-pointer"
+                  >
+                    Try Software Decoding
+                  </button>
+                )}
                 {!isMixedContent && (
                   <button
                     onClick={() => {
@@ -225,7 +264,11 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
                       progressRef.current = false;
                       setAttempt((prev) => prev + 1);
                     }}
-                    className="px-4 py-2 rounded-lg bg-[#e50914] hover:bg-red-600 text-white text-xs font-bold transition active:scale-95 cursor-pointer"
+                    className={`px-4 py-2 rounded-lg text-xs font-bold transition active:scale-95 cursor-pointer ${
+                      errorInfo?.canTrySoftware
+                        ? "bg-white/10 hover:bg-white/20 text-neutral-200"
+                        : "bg-[#e50914] hover:bg-red-600 text-white"
+                    }`}
                   >
                     Try Again
                   </button>

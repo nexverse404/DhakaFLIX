@@ -31,8 +31,8 @@ const CACHE_HEADERS = {
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const categoryKey = searchParams.get("category") || "movies1080p";
-  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
-  const limit = Math.max(1, parseInt(searchParams.get("limit") || "24", 10));
+  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+  const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "24", 10) || 24, 1), 100);
   const startIndex = (page - 1) * limit;
 
   // Dedicated Curated Home Payload: 1-Request Instant Multi-Section Catalog

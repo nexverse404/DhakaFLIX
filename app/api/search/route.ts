@@ -10,7 +10,7 @@ const CACHE_HEADERS = {
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const q = searchParams.get("q") || "";
-  const limit = parseInt(searchParams.get("limit") || "24", 10);
+  const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "24", 10) || 24, 1), 50);
 
   if (!q.trim()) {
     return NextResponse.json({ results: [], total: 0 });

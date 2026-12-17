@@ -133,7 +133,9 @@ async function readCategoryFile(dir: string, categoryKey: string): Promise<any |
     const raw = await fs.promises.readFile(path.join(dir, shard.name), "utf-8");
     const part = JSON.parse(raw);
     if (!base) base = part;
-    if (Array.isArray(part.items)) items.push(...part.items);
+    if (Array.isArray(part.items)) {
+      for (const item of part.items) items.push(item);
+    }
   }
 
   return { ...base, items, total: items.length };
@@ -398,7 +400,12 @@ export async function findCatalogStreamItem(url?: string, title?: string): Promi
  */
 export async function findCatalogMovieById(id: string): Promise<any | null> {
   if (!id) return null;
-  const decodedId = decodeURIComponent(id).trim();
+  let decodedId = id.trim();
+  try {
+    decodedId = decodeURIComponent(id).trim();
+  } catch {
+    // Keep the raw id when it contains a malformed percent escape.
+  }
 
   // 1. Check Home catalog first (fastest, covers all spotlight and top rows)
   const home = await getHomeCatalog();

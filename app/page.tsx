@@ -27,17 +27,18 @@ async function fetchJsonWithTimeout(
   outerSignal: AbortSignal,
   timeoutMs: number
 ): Promise<any> {
-  const local = new AbortController();
-  const timeoutId = setTimeout(() => local.abort(), timeoutMs);
-  const abortLocal = () => local.abort();
-  outerSignal.addEventListener("abort", abortLocal, { once: true });
+  if (outerSignal.aborted) throw new DOMException("Aborted", "AbortError");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => controller.abort();
+  outerSignal.addEventListener("abort", abort, { once: true });
   try {
-    const res = await fetch(url, { signal: local.signal, cache: "no-store" });
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
     clearTimeout(timeoutId);
-    outerSignal.removeEventListener("abort", abortLocal);
+    outerSignal.removeEventListener("abort", abort);
   }
 }
 
@@ -45,6 +46,7 @@ export default function Home() {
   const router = useRouter();
   const [activeCategory, setActiveCategory] = useState<string>("home");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const categoryRef = useRef<string>("home");
 
   // Read URL query params on initial mount
   useEffect(() => {
@@ -53,6 +55,7 @@ export default function Home() {
       const cat = params.get("category");
       const q = params.get("search");
       if (cat && cat !== "home") {
+        categoryRef.current = cat;
         setActiveCategory(cat);
       }
       if (q) {
@@ -119,6 +122,7 @@ export default function Home() {
     setPage(1);
     setHasMore(true);
     setMovies([]);
+    categoryRef.current = cat;
     setActiveCategory(cat);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -208,11 +212,17 @@ export default function Home() {
 
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    const categoryAtRequest = activeCategory;
 
     try {
       const nextPage = pageRef.current + 1;
-      const res = await fetch(`/api/dhakaflix/catalog?category=${activeCategory}&page=${nextPage}&limit=24`);
+      const res = await fetch(
+        `/api/dhakaflix/catalog?category=${categoryAtRequest}&page=${nextPage}&limit=24`
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      // Ignore a late response if the user switched category while it loaded.
+      if (categoryRef.current !== categoryAtRequest) return;
       const newItems: CatalogMovie[] = data.items || [];
 
       if (newItems.length > 0) {
