@@ -62,7 +62,7 @@ jobs:
         with:
           name: dhakaflix-${{ matrix.platform }}
           path: |
-            src-tauri/target/release/bundle/**/*
+            src-tauri/target/**/bundle/**/*
           if-no-files-found: error
 
   release:
