@@ -21,8 +21,6 @@ jobs:
             runner: ubuntu-22.04
           - platform: windows
             runner: windows-latest
-          - platform: macos
-            runner: macos-13
 
     runs-on: ${{ matrix.runner }}
 
