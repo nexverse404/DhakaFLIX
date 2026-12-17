@@ -19,14 +19,12 @@ interface HomeMediaRailProps {
   section: HomeRailSection;
   onSelectCategory: (categoryId: string) => void;
   onSelectMovie: (movie: CatalogMovie) => void;
-  onPlayVlc: (streamUrl: string, title: string) => void;
 }
 
 export function HomeMediaRail({
   section,
   onSelectCategory,
   onSelectMovie,
-  onPlayVlc,
 }: HomeMediaRailProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionTitle = section.title || section.label || "Featured Collection";
@@ -67,14 +65,14 @@ export function HomeMediaRail({
             <button
               onClick={() => handleScroll("left")}
               aria-label={`Scroll ${sectionTitle} left`}
-              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white transition active:scale-95"
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white transition active:scale-95 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => handleScroll("right")}
               aria-label={`Scroll ${sectionTitle} right`}
-              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white transition active:scale-95"
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white transition active:scale-95 cursor-pointer"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -92,11 +90,7 @@ export function HomeMediaRail({
             key={`rail-${section.id}-${movie.id}-${idx}`}
             className="w-[145px] sm:w-[170px] md:w-[185px] shrink-0"
           >
-            <MovieGridCard
-              movie={movie}
-              onPlayVlc={onPlayVlc}
-              onSelectMovie={onSelectMovie}
-            />
+            <MovieGridCard movie={movie} onSelectMovie={onSelectMovie} />
           </div>
         ))}
 
