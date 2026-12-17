@@ -48,6 +48,12 @@ npm run tauri:dev     # Run the desktop app in development
 npm run tauri:build   # Build the desktop installer
 ```
 
+Desktop release builds for Windows, Linux, and macOS are available through
+the **Build Desktop Apps** GitHub Actions workflow. Run the workflow manually,
+or push a `v*` tag to create draft installers for all three platforms. Native
+macOS builds include both Intel and Apple Silicon binaries in a universal
+app.
+
 ### 2. Web / Vercel (catalog only)
 
 The web build builds and runs on Vercel without any changes. On public hosts, DhakaFLIX shows the catalog details only. Watch, download, and stream actions are hidden. Vercel cannot reach the private `172.16.50.x` BDIX network, so streaming is available only in the desktop app or on `http://localhost:3000` on a PC in the BDIX network.
