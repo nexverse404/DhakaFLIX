@@ -204,17 +204,16 @@ pub fn parse_season_number(folder_name: &str) -> Option<u32> {
                 }
             }
         }
-        if token.starts_with('s') {
-            if let Some(e) = token.find('e') {
-                let season = &token[1..e];
-                let episode = &token[e + 1..];
+        if let Some(rest) = token.strip_prefix('s') {
+            if let Some(e) = rest.find('e') {
+                let season = &rest[..e];
+                let episode = &rest[e + 1..];
                 if bounded_digits(season, 1, 2) && bounded_digits(episode, 1, 4) {
                     return season.parse::<u32>().ok();
                 }
             }
-            let digits = &token[1..];
-            if bounded_digits(digits, 1, 2) {
-                return digits.parse::<u32>().ok();
+            if bounded_digits(rest, 1, 2) {
+                return rest.parse::<u32>().ok();
             }
         }
         if let Some((season, episode)) = token.split_once('x') {
@@ -235,7 +234,7 @@ fn parse_isolated_episode(stem: &str) -> Option<u32> {
         return None;
     }
     let candidate = base
-        .rsplit(|character| matches!(character, ' ' | '.' | '_' | '-'))
+        .rsplit([' ', '.', '_', '-'])
         .next()?;
     let candidate = candidate.to_ascii_lowercase();
     let (digits, version) = match candidate.find('v') {
