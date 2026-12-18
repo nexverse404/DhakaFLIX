@@ -97,34 +97,24 @@ jobs:
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
-      - name: Keep only the current release tag and draft
+      - name: Ensure release tag matches this build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="${{ steps.release.outputs.tag }}"
           repo="${{ github.repository }}"
 
-          # Create the tag on this commit if it does not exist yet.
-          if ! gh api "repos/${repo}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+          # Never move an existing tag or delete another release during a build.
+          if tagged_sha="$(gh api "repos/${repo}/git/ref/tags/${tag}" --jq '.object.sha' 2>/dev/null)"; then
+            if [ "$tagged_sha" != "$GITHUB_SHA" ]; then
+              echo "Tag ${tag} points to ${tagged_sha}, not ${GITHUB_SHA}" >&2
+              exit 1
+            fi
+          else
             gh api -X POST "repos/${repo}/git/refs" \
               -f "ref=refs/tags/${tag}" \
               -f "sha=${GITHUB_SHA}"
           fi
-
-          # Delete older version tags. Only the current release tag stays.
-          gh api --paginate "repos/${repo}/git/matching-refs/tags/v" --jq '.[].ref' | while read -r ref; do
-            name="${ref#refs/tags/}"
-            if [ -n "$name" ] && [ "$name" != "$tag" ]; then
-              gh api -X DELETE "repos/${repo}/git/refs/tags/${name}" || true
-            fi
-          done
-
-          # Delete older draft releases so only one draft is left.
-          gh api --paginate "repos/${repo}/releases" --jq ".[] | select(.draft == true and .tag_name != \"${tag}\") | .id" | while read -r id; do
-            if [ -n "$id" ]; then
-              gh api -X DELETE "repos/${repo}/releases/${id}" || true
-            fi
-          done
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
