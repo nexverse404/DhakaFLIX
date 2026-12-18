@@ -428,7 +428,7 @@ async fn streamed_file_response(
     if let Ok(value) = HeaderValue::from_str(cache) {
         response.headers_mut().insert(header::CACHE_CONTROL, value);
     }
-    if let Ok(value) = HeaderValue::from(metadata.len()) {
+    if let Ok(value) = HeaderValue::from_str(&metadata.len().to_string()) {
         response.headers_mut().insert(header::CONTENT_LENGTH, value);
     }
     if served_gzip {

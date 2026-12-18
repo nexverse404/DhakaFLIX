@@ -26,14 +26,16 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
+          CARGO_TERM_COLOR=never cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
           status=$?
-          grep -E 'error(\[|:)|warning:' /tmp/core-clippy.log | head -20 | while IFS= read -r line; do
-            line=${line//%/%25}
-            line=${line//$'\r'/%0D}
-            line=${line//$'\n'/%0A}
-            echo "::error::$line"
-          done
+          if [ "$status" -ne 0 ]; then
+            tail -40 /tmp/core-clippy.log | while IFS= read -r line; do
+              line=${line//%/%25}
+              line=${line//$'\r'/%0D}
+              line=${line//$'\n'/%0A}
+              echo "::error::Core Clippy diagnostic: $line"
+            done
+          fi
           cat /tmp/core-clippy.log
           exit "$status"
 
@@ -62,13 +64,15 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
+          CARGO_TERM_COLOR=never cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
           status=$?
-          grep -E 'error(\[|:)|warning:' /tmp/desktop-clippy.log | head -20 | while IFS= read -r line; do
-            line=${line//%/%25}
-            line=${line//$'\r'/%0D}
-            line=${line//$'\n'/%0A}
-            echo "::error::$line"
-          done
+          if [ "$status" -ne 0 ]; then
+            tail -40 /tmp/desktop-clippy.log | while IFS= read -r line; do
+              line=${line//%/%25}
+              line=${line//$'\r'/%0D}
+              line=${line//$'\n'/%0A}
+              echo "::error::Desktop Clippy diagnostic: $line"
+            done
+          fi
           cat /tmp/desktop-clippy.log
           exit "$status"
