@@ -1,6 +1,6 @@
 "use client";
 
-import type { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import type { DhakaFlixStream, DhakaSeason, DhakaEpisode } from "@/lib/dhakaflix";
 import { isLocalPlaybackAvailable } from "@/lib/app-mode";
 import { buildLocalListUrl } from "@/lib/relay-config";

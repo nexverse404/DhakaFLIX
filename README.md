@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Next.js-16.4-black?style=for-the-badge&logo=next.js" alt="Next.js" />
+  <img src="https://img.shields.io/badge/Next.js-16.5-black?style=for-the-badge&logo=next.js" alt="Next.js" />
   <img src="https://img.shields.io/badge/React-19.3-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/TypeScript-5.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5" />
@@ -27,18 +27,22 @@
 
 ### 1. Desktop app (Tauri)
 
-The desktop app runs on the user's PC. It uses the Next.js server bundled inside the app, so the app works offline from the public internet. It has a built-in video player for MKV, MP4, HEVC, AV1, and other common formats. VLC is not used.
+The desktop app runs on the user's PC. It ships a static Next.js frontend and a local Rust server inside the app, so the installed app does not need Node.js or an internet connection. It has a built-in video player for MKV, MP4, HEVC, AV1, and other common formats. VLC is not used.
 
-- The bundled local server runs on a free `127.0.0.1` port.
+- The Rust server runs on a free `127.0.0.1` port. It serves the frontend and the desktop API routes (catalog, search, movie details, trailers, and the local proxy).
 - Folder lists and video playback go through local-only routes on the same PC (`/api/local/list` and `/api/local/stream`). These routes reject requests from public hosts.
 - The built-in player uses [movi-player](https://www.npmjs.com/package/movi-player) (FFmpeg WASM + WebCodecs). The wasm file is served locally from `public/movi.wasm`.
 - Downloads link directly to the original DhakaFLIX file URL.
+- Windows uses the WebView2 runtime that comes with Windows 10/11. If it is missing, the Windows installer downloads it.
 
 Requirements on the PC:
 
-- [Node.js](https://nodejs.org) 20 or newer (the desktop app starts the local server with `node`)
-- [Rust](https://rustup.rs) 1.92 or newer and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
 - A connection to the BDIX network (`172.16.50.x`)
+
+Requirements to build from source:
+
+- [Node.js](https://nodejs.org) 20 or newer (build tool only; not needed to run the app)
+- [Rust](https://rustup.rs) 1.92 or newer and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
 
 Commands:
 
@@ -49,8 +53,10 @@ npm run tauri:build   # Build the desktop installer
 ```
 
 Desktop release builds for Windows and Linux are available through the
-**Build Desktop Apps** GitHub Actions workflow. Run the workflow manually, or
-push a `v*` tag to create a draft installer release for both platforms.
+**Build Desktop Apps** GitHub Actions workflow. Run the workflow manually, push
+a `v*` tag, or push a `release:` commit to `master` to create a draft installer
+release for both platforms. The workflow keeps only the current release tag and
+draft release.
 
 ### 2. Web / Vercel (catalog only)
 
@@ -83,7 +89,7 @@ npm run build
 | `npm run typecheck` | Run TypeScript checks |
 | `npm run lint` | Run ESLint |
 | `npm run tauri:dev` | Run the Tauri desktop app in development |
-| `npm run build:tauri` | Build the Next standalone server into `src-tauri/next-server` |
+| `npm run build:tauri` | Build the static frontend into `src-tauri/web` for the desktop app |
 | `npm run tauri:build` | Build the Tauri desktop installer |
 | `npm run sync` | Rebuild the static catalog snapshots from DhakaFLIX (needs BDIX access) |
 
@@ -102,13 +108,13 @@ cargo fmt --check
 
 ```
 app/
-  api/
+  api/                     # Web/Vercel API routes (desktop uses the Rust routes)
     dhakaflix/catalog/     # Paginated catalog snapshots (home + categories)
     search/                # Catalog search
     media/                 # Movie details, trailer, TMDb lists
     local/list/            # Local-only DhakaFLIX folder listing proxy
     local/stream/[...path] # Local-only video stream proxy with Range support
-  movie/[id]/              # Movie and series details page
+  movie/                   # Movie and series details page (/movie?id=...)
   page.tsx                 # Home, category grid, and search page
 components/                # Header, hero slider, rails, cards, built-in player
 lib/
@@ -116,13 +122,19 @@ lib/
   dhakaflix-client.ts      # Client-side folder and episode scanning
   local-proxy.ts           # Local host and DhakaFLIX URL validation
   relay-config.ts          # Download and local stream URL helpers
-  catalog-store.ts         # Catalog file reads with caching
+  catalog-store.ts         # Catalog file reads with caching (web build)
+  catalog-types.ts         # Shared catalog item type
   user-store.ts            # Watchlist and watch history (localStorage)
 src-tauri/                 # Tauri v2 desktop shell (Rust)
-  src/main.rs              # Starts the bundled local server and opens the window
+  src/main.rs              # Starts the local Rust server and opens the window
+  src/server.rs            # Static file server and API routes
+  src/catalog.rs           # Catalog reads, search, and movie lookup
+  src/proxy.rs             # Local folder listing and Range stream proxy
+  src/tmdb.rs              # TMDb trailer, search, and list calls
   ui/index.html            # Startup loading screen
+  web/                     # Generated static frontend (ignored by git)
   tauri.conf.json          # Tauri app configuration
-scripts/build-tauri.mjs    # Builds and copies the standalone server for Tauri
+scripts/build-tauri.mjs    # Builds the static Next.js export for Tauri
 tests/                     # Unit tests for URL and host helpers
 public/catalog/            # Static catalog snapshots
 ```

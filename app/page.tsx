@@ -8,7 +8,7 @@ import { HeroSlider } from "@/components/hero-slider";
 import { HomeMediaRail, HomeRailSection } from "@/components/home-media-rail";
 import { MovieGridCard } from "@/components/movie-grid-card";
 import { BackToTop } from "@/components/back-to-top";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { ContinueWatchingRail } from "@/components/continue-watching-rail";
 import {
   getWatchHistory,
@@ -65,7 +65,7 @@ export default function Home() {
   }, []);
 
   const handleSelectMovie = (movie: CatalogMovie) => {
-    router.push(`/movie/${encodeURIComponent(movie.id)}`);
+    router.push(`/movie?id=${encodeURIComponent(movie.id)}`);
   };
 
   // Home Specific State

@@ -2,7 +2,7 @@
 
 import { useRef } from "react";
 import { ChevronLeft, ChevronRight, ArrowRight } from "lucide-react";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { MovieGridCard } from "@/components/movie-grid-card";
 
 export interface HomeRailSection {

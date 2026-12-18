@@ -1,13 +1,15 @@
 import type { NextConfig } from "next";
 
-// Tauri builds a standalone Next.js server that runs on the user's PC.
+// The desktop app ships a static Next.js export. Rust serves those files and
+// handles the local API and stream proxy, so no Node.js server is bundled.
 // Vercel and normal builds keep the default server output.
 const isTauriBuild = process.env.BUILD_TARGET === "tauri";
 
 const nextConfig: NextConfig = {
-  ...(isTauriBuild ? { output: "standalone" as const } : {}),
+  ...(isTauriBuild ? { output: "export" as const } : {}),
   poweredByHeader: false,
   images: {
+    ...(isTauriBuild ? { unoptimized: true } : {}),
     remotePatterns: [
       { protocol: "https", hostname: "image.tmdb.org" },
       { protocol: "http", hostname: "172.16.50.7" },
@@ -25,28 +27,36 @@ const nextConfig: NextConfig = {
     "*.freebuff.site",
     "*.agent37.app",
   ],
-  outputFileTracingIncludes: {
-    // Routes that read catalog JSON from disk need the catalog bundle.
-    "/api/dhakaflix/catalog": ["./public/catalog/**/*"],
-    "/api/search": ["./public/catalog/**/*"],
-    "/api/media/*": ["./public/catalog/**/*"],
-    "/movie/[id]": ["./public/catalog/**/*"],
-  },
-  // Long-lived caching for static assets that rarely change.
-  async headers() {
-    return [
-      {
-        source: "/movi.wasm",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
-      },
-      {
-        source: "/catalog/:path*",
-        headers: [
-          { key: "Cache-Control", value: "public, max-age=3600, stale-while-revalidate=86400" },
-        ],
-      },
-    ];
-  },
+  ...(isTauriBuild
+    ? {}
+    : {
+        outputFileTracingIncludes: {
+          // Routes that read catalog JSON from disk need the catalog bundle.
+          "/api/dhakaflix/catalog": ["./public/catalog/**/*"],
+          "/api/search": ["./public/catalog/**/*"],
+          "/api/media/*": ["./public/catalog/**/*"],
+        },
+        // Old shared links used /movie/<id>. The static desktop app uses
+        // /movie?id=<id>, so keep the old web links working.
+        async redirects() {
+          return [{ source: "/movie/:id", destination: "/movie?id=:id", permanent: false }];
+        },
+        // Long-lived caching for static assets that rarely change.
+        async headers() {
+          return [
+            {
+              source: "/movi.wasm",
+              headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+            },
+            {
+              source: "/catalog/:path*",
+              headers: [
+                { key: "Cache-Control", value: "public, max-age=3600, stale-while-revalidate=86400" },
+              ],
+            },
+          ];
+        },
+      }),
   experimental: {
     agentUpgrade: "security",
   },

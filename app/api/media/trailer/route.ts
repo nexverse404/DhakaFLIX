@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 const TMDB_API_KEY = process.env.TMDB_API_KEY || process.env.NEXT_PUBLIC_TMDB_API_KEY || "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 
-const trailerCache = new Map<string, any>();
+const trailerCache = new Map<string, { data: any; savedAt: number }>();
+const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_HEADERS = {
   "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
 };
@@ -13,15 +14,22 @@ export async function GET(req: NextRequest) {
   const title = searchParams.get("title")?.trim();
   const yearStr = searchParams.get("year");
   const year = yearStr ? parseInt(yearStr, 10) : undefined;
+  const rawType = searchParams.get("type");
+  const type = rawType === "tv" || rawType === "movie" ? rawType : undefined;
 
   if (!title) {
     return NextResponse.json({ error: "Missing title parameter" }, { status: 400 });
   }
 
-  const cacheKey = `${title.toLowerCase()}_${year || ""}`;
-  if (trailerCache.has(cacheKey)) {
-    return NextResponse.json(trailerCache.get(cacheKey), { headers: CACHE_HEADERS });
+  const cacheKey = `${title.toLowerCase()}_${year || ""}_${type || ""}`;
+  const cached = trailerCache.get(cacheKey);
+  if (cached && Date.now() - cached.savedAt < CACHE_TTL_MS) {
+    return NextResponse.json(cached.data, { headers: CACHE_HEADERS });
   }
+  const cacheTrailer = (value: unknown) => {
+    if (trailerCache.size >= 500) trailerCache.clear();
+    trailerCache.set(cacheKey, { data: value, savedAt: Date.now() });
+  };
 
   const youtubeSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
     `${title} ${year || ""} official trailer`
@@ -47,8 +55,10 @@ export async function GET(req: NextRequest) {
     const searchData = await searchRes.json();
     const results: Array<{ id: number; media_type: string; release_date?: string; first_air_date?: string }> = searchData.results || [];
 
-    // Filter to movie or tv
-    const mediaResults = results.filter((r) => r.media_type === "movie" || r.media_type === "tv");
+    // Filter to movie or tv (and the requested type when one is given)
+    const mediaResults = results.filter(
+      (r) => (r.media_type === "movie" || r.media_type === "tv") && (!type || r.media_type === type)
+    );
 
     if (mediaResults.length === 0) {
       return NextResponse.json({
@@ -95,7 +105,7 @@ export async function GET(req: NextRequest) {
           youtubeUrl: `https://www.youtube.com/watch?v=${officialTrailer.key}`,
           trailerTitle: officialTrailer.name || `${title} - Official Trailer`,
         };
-        trailerCache.set(cacheKey, payload);
+        cacheTrailer(payload);
         return NextResponse.json(payload, { headers: CACHE_HEADERS });
       }
     }
@@ -107,7 +117,7 @@ export async function GET(req: NextRequest) {
       youtubeSearchUrl,
       trailerTitle: `${title} - Official Trailer`,
     };
-    trailerCache.set(cacheKey, fallbackPayload);
+    cacheTrailer(fallbackPayload);
     return NextResponse.json(fallbackPayload, { headers: CACHE_HEADERS });
   } catch {
     return NextResponse.json({

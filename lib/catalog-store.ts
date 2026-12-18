@@ -3,6 +3,8 @@ import path from "path";
 import { parseFolderTitle } from "./dhakaflix";
 import { searchTMDb, getPosterUrl, getBackdropUrl } from "./tmdb";
 
+const CATEGORY_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+
 const categoryCache = new Map<string, { data: any; loadedAt: number }>();
 const categoryInFlight = new Map<string, Promise<any | null>>();
 const homeInFlight = { current: null as Promise<any | null> | null };
@@ -101,6 +103,7 @@ export async function searchModularCatalog(query: string, maxResults = 36): Prom
  * exceeds the 25 MiB Cloudflare Workers file limit.
  */
 async function readCategoryFile(dir: string, categoryKey: string): Promise<any | null> {
+  if (!CATEGORY_KEY_PATTERN.test(categoryKey)) return null;
   const singlePath = path.join(dir, `${categoryKey}.json`);
   try {
     return JSON.parse(await fs.promises.readFile(singlePath, "utf-8"));
@@ -146,6 +149,7 @@ async function readCategoryFile(dir: string, categoryKey: string): Promise<any |
  * Cached in memory so subsequent reads take 0ms.
  */
 export async function getCategoryCatalog(categoryKey: string): Promise<any | null> {
+  if (!CATEGORY_KEY_PATTERN.test(categoryKey)) return null;
   const cached = categoryCache.get(categoryKey);
   if (cached && Date.now() - cached.loadedAt < CACHE_TTL) {
     return cached.data;

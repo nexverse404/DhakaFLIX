@@ -12,7 +12,7 @@ import {
   Play,
 } from "lucide-react";
 import { WatchHistoryItem } from "@/lib/user-store";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 
 interface ContinueWatchingRailProps {
   items: WatchHistoryItem[];
@@ -176,7 +176,7 @@ export function ContinueWatchingRail({
               {/* Bottom Metadata & Play Bar */}
               <div className="p-3 space-y-2">
                 <Link
-                  href={`/movie/${encodeURIComponent(item.id)}`}
+                  href={`/movie?id=${encodeURIComponent(item.id)}`}
                   onClick={() => onSelectMovie?.(asCatalogMovie)}
                   className="cursor-pointer group/title block"
                 >
@@ -193,7 +193,7 @@ export function ContinueWatchingRail({
                 {/* Quick Actions */}
                 <div className="flex items-center gap-2 pt-1">
                   <Link
-                    href={`/movie/${encodeURIComponent(item.id)}`}
+                    href={`/movie?id=${encodeURIComponent(item.id)}`}
                     onClick={() => onSelectMovie?.(asCatalogMovie)}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold transition shadow-md active:scale-95"
                   >
@@ -202,7 +202,7 @@ export function ContinueWatchingRail({
                   </Link>
 
                   <Link
-                    href={`/movie/${encodeURIComponent(item.id)}`}
+                    href={`/movie?id=${encodeURIComponent(item.id)}`}
                     onClick={() => onSelectMovie?.(asCatalogMovie)}
                     className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white text-xs font-semibold border border-white/10 transition active:scale-95 cursor-pointer"
                   >

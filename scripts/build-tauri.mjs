@@ -1,33 +1,80 @@
-// Builds the Next.js standalone server that ships inside the Tauri app.
-// The standalone server runs on the user's PC. It serves the UI and the
-// local-only DhakaFLIX folder and video routes.
+// Builds the static Next.js frontend that ships inside the Tauri app.
+// Rust serves these files and the local API/stream routes on the user's PC,
+// so the installed app does not need Node.js or a Next.js server.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
 
-console.log("Building Next.js standalone server for the desktop app...");
-const build = spawnSync(process.execPath, [nextBin, "build"], {
-  cwd: root,
-  stdio: "inherit",
-  env: { ...process.env, BUILD_TARGET: "tauri" },
-});
+const apiDir = path.join(root, "app", "api");
+const cacheDir = path.join(root, "node_modules", ".cache");
+const apiBackup = path.join(cacheDir, "dhakaflix-tauri-api-backup");
 
+// Restore the API routes if a previous build was stopped at the wrong moment.
+if (existsSync(apiBackup) && !existsSync(apiDir)) {
+  mkdirSync(path.dirname(apiDir), { recursive: true });
+  renameSync(apiBackup, apiDir);
+}
+
+// Static export (output: "export") does not allow the runtime API routes.
+// The web/Vercel build keeps them in app/api; the desktop app uses Rust routes.
+function hideApiRoutes() {
+  if (!existsSync(apiDir)) return;
+  rmSync(apiBackup, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  renameSync(apiDir, apiBackup);
+}
+
+function restoreApiRoutes() {
+  rmSync(apiDir, { recursive: true, force: true });
+  if (existsSync(apiBackup)) {
+    renameSync(apiBackup, apiDir);
+  }
+}
+
+console.log("Building static Next.js frontend for the desktop app...");
+hideApiRoutes();
+
+let build;
+try {
+  build = spawnSync(process.execPath, [nextBin, "build"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, BUILD_TARGET: "tauri" },
+  });
+} finally {
+  restoreApiRoutes();
+}
+
+if (build.error) {
+  console.error(build.error);
+  process.exit(1);
+}
 if (build.status !== 0) {
   process.exit(build.status ?? 1);
 }
 
-const standaloneDir = path.join(root, ".next", "standalone");
-if (!existsSync(standaloneDir)) {
-  console.error("Next.js standalone output was not created.");
+const outDir = path.join(root, "out");
+if (!existsSync(path.join(outDir, "index.html"))) {
+  console.error("Next.js static export was not created in out/.");
   process.exit(1);
 }
 
-const targetDir = path.join(root, "src-tauri", "next-server");
+const targetDir = path.join(root, "src-tauri", "web");
 mkdirSync(targetDir, { recursive: true });
 
 for (const entry of readdirSync(targetDir)) {
@@ -36,30 +83,72 @@ for (const entry of readdirSync(targetDir)) {
   }
 }
 
-cpSync(standaloneDir, targetDir, { recursive: true });
+cpSync(outDir, targetDir, { recursive: true });
 
-// Next standalone copies some project files that the desktop server does not
-// need. Remove them to keep the app small and avoid nesting src-tauri.
-for (const extra of [
-  "freebuff-sites-build",
-  "src-tauri",
-  ".open-next",
-  ".wrangler",
-  "cache",
-  ".git",
-  "package-lock.json",
-]) {
-  rmSync(path.join(targetDir, extra), { recursive: true, force: true });
+// The player loads /movi.wasm from public/. Remove the duplicate hashed copy
+// that the bundler also emits for the same file.
+const mediaDir = path.join(targetDir, "_next", "static", "media");
+if (existsSync(mediaDir)) {
+  for (const name of readdirSync(mediaDir)) {
+    if (/^movi\..*\.wasm$/.test(name)) {
+      rmSync(path.join(mediaDir, name));
+    }
+  }
 }
 
-const staticDir = path.join(root, ".next", "static");
-if (existsSync(staticDir)) {
-  cpSync(staticDir, path.join(targetDir, ".next", "static"), { recursive: true });
+// Prepare catalog files for the desktop bundle:
+// - Move heavy TV episode lists into small detail buckets. List and search
+//   requests stay small and fast; details load only when a title opens.
+// - Compress the remaining JSON with gzip. The app reads it directly.
+// home.json stays plain because the page fetches it as a static file.
+const catalogDir = path.join(targetDir, "catalog");
+// Must match detail_bucket() in src-tauri/src/catalog.rs: UTF-8 byte sum mod 16.
+const detailBucket = (id) => {
+  let sum = 0;
+  for (const byte of Buffer.from(String(id), "utf8")) sum = (sum + byte) % 16;
+  return sum;
+};
+let rawTotal = 0;
+let gzTotal = 0;
+let detailGzTotal = 0;
+const detailBuckets = new Map();
+if (existsSync(catalogDir)) {
+  for (const name of readdirSync(catalogDir)) {
+    if (!name.endsWith(".json") || name === "home.json") continue;
+    const file = path.join(catalogDir, name);
+    const key = name.replace(/\.json$/, "").replace(/-part\d+$/, "");
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    if (Array.isArray(data.items)) {
+      for (const item of data.items) {
+        if (!item || !Array.isArray(item.seasons)) continue;
+        const seasons = item.seasons;
+        delete item.seasons;
+        if (!detailBuckets.has(key)) {
+          detailBuckets.set(key, Array.from({ length: 16 }, () => []));
+        }
+        detailBuckets.get(key)[detailBucket(item.id)].push({ id: item.id, seasons });
+      }
+    }
+    const raw = Buffer.from(JSON.stringify(data));
+    const gz = gzipSync(raw, { level: 9 });
+    writeFileSync(`${file}.gz`, gz);
+    rmSync(file);
+    rawTotal += raw.length;
+    gzTotal += gz.length;
+  }
+  for (const [key, buckets] of detailBuckets) {
+    buckets.forEach((list, bucket) => {
+      if (list.length === 0) return;
+      const gz = gzipSync(Buffer.from(JSON.stringify(list)), { level: 9 });
+      writeFileSync(path.join(catalogDir, `details-${key}-${bucket}.json.gz`), gz);
+      detailGzTotal += gz.length;
+    });
+  }
+}
+if (rawTotal > 0) {
+  console.log(
+    `Compressed desktop catalog: ${(rawTotal / 1048576).toFixed(1)} MB -> ${(gzTotal / 1048576).toFixed(1)} MB (details ${(detailGzTotal / 1048576).toFixed(1)} MB).`,
+  );
 }
 
-const publicDir = path.join(root, "public");
-if (existsSync(publicDir)) {
-  cpSync(publicDir, path.join(targetDir, "public"), { recursive: true });
-}
-
-console.log("Desktop server files are ready in src-tauri/next-server.");
+console.log("Desktop frontend files are ready in src-tauri/web.");

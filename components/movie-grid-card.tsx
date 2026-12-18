@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Star, Info } from "lucide-react";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
 
 interface MovieGridCardProps {
@@ -19,7 +19,7 @@ export function MovieGridCard({ movie, onSelectMovie }: MovieGridCardProps) {
 
   return (
     <Link
-      href={`/movie/${encodeURIComponent(movie.id)}`}
+      href={`/movie?id=${encodeURIComponent(movie.id)}`}
       aria-label={`${movie.title} (${movie.year})`}
       onClick={() => {
         if (onSelectMovie) {

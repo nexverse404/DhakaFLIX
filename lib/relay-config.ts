@@ -1,6 +1,6 @@
 // DhakaFLIX stream URL helpers.
 // Downloads link straight to the DhakaFLIX servers (172.16.50.x).
-// Playback in the desktop app goes through the local Next.js routes on the
+// Playback in the desktop app goes through the local server routes on the
 // same PC, which forward the file from DhakaFLIX with Range support.
 
 const DHAKA_URL_PATTERN = /^https?:\/\/172\.16\.50\./i;

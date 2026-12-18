@@ -1,8 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::Mutex;
+#[cfg(any(not(debug_assertions), test))]
+mod catalog;
+#[cfg(any(not(debug_assertions), test))]
+mod proxy;
+#[cfg(any(not(debug_assertions), test))]
+mod server;
+#[cfg(any(not(debug_assertions), test))]
+mod tmdb;
 
-use tauri::{Manager, RunEvent};
+#[cfg(not(debug_assertions))]
+use tauri::Manager;
 
 #[cfg(not(debug_assertions))]
 use std::time::Duration;
@@ -12,20 +20,11 @@ const SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(not(debug_assertions))]
 const SERVER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-struct ServerProcess(Mutex<Option<std::process::Child>>);
-
 #[cfg(any(not(debug_assertions), test))]
 fn local_server_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/")
 }
 
-#[cfg(any(not(debug_assertions), test))]
-fn pick_free_port() -> std::io::Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    listener.local_addr().map(|addr| addr.port())
-}
-
-/// Escapes a message so it can be placed inside a single-quoted JS string.
 #[cfg(any(not(debug_assertions), test))]
 fn escape_js_message(message: &str) -> String {
     let mut escaped = String::with_capacity(message.len() + 16);
@@ -45,68 +44,58 @@ fn escape_js_message(message: &str) -> String {
     escaped
 }
 
-// Production only: start the bundled Next.js standalone server on a free
-// local port. Dev mode uses `npm run dev` through Tauri's beforeDevCommand.
+// Production only: start the in-process Rust HTTP server. It serves the static
+// Next.js export and the local API/stream routes. No Node.js is needed.
 #[cfg(not(debug_assertions))]
-fn start_next_server(app: &tauri::AppHandle) -> Result<(u16, std::process::Child), String> {
-    use std::process::{Command, Stdio};
-
-    let server_dir = app
+fn start_local_server(app: &tauri::AppHandle) -> Result<u16, String> {
+    let resource_dir = app
         .path()
         .resource_dir()
-        .map_err(|e| format!("Could not find the app resources: {e}"))?
-        .join("next-server");
-    let server_js = server_dir.join("server.js");
-    if !server_js.is_file() {
-        return Err(format!("Missing server file: {}", server_js.display()));
+        .map_err(|e| format!("Could not find the app resources: {e}"))?;
+    let web_dir = resource_dir.join("web");
+    if !web_dir.join("index.html").is_file() {
+        return Err(format!("Missing app files: {}", web_dir.display()));
     }
 
-    let port = pick_free_port().map_err(|e| format!("Could not find a free local port: {e}"))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Could not find a free local port: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Could not prepare the local server: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .map_err(|e| format!("Could not read the local server port: {e}"))?;
 
-    let mut command = Command::new("node");
-    command
-        .arg(&server_js)
-        .current_dir(&server_dir)
-        .env("PORT", port.to_string())
-        .env("HOSTNAME", "127.0.0.1")
-        .env("NODE_ENV", "production")
-        .env("NEXT_TELEMETRY_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let (router, _state) = server::build_router(web_dir);
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("DhakaFLIX server runtime error: {error}");
+                return;
+            }
+        };
+        runtime.block_on(async move {
+            match tokio::net::TcpListener::from_std(listener) {
+                Ok(listener) => {
+                    if let Err(error) = axum::serve(listener, router).await {
+                        eprintln!("DhakaFLIX local server error: {error}");
+                    }
+                }
+                Err(error) => eprintln!("DhakaFLIX local listener error: {error}"),
+            }
+        });
+    });
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let child = command.spawn().map_err(|e| {
-        format!(
-            "Could not start Node.js: {e}. Install Node.js 20 or newer from https://nodejs.org and start DhakaFLIX again."
-        )
-    })?;
-
-    Ok((port, child))
+    Ok(port)
 }
 
 #[cfg(not(debug_assertions))]
-fn server_exited(app: &tauri::AppHandle) -> bool {
-    let Some(state) = app.try_state::<ServerProcess>() else {
-        return false;
-    };
-    let Ok(mut guard) = state.0.lock() else {
-        return false;
-    };
-    match guard.as_mut() {
-        Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
-        None => true,
-    }
-}
-
-#[cfg(not(debug_assertions))]
-fn wait_for_server(app: &tauri::AppHandle, port: u16) -> Result<(), String> {
+fn wait_for_server(port: u16) -> Result<(), String> {
     use std::net::{SocketAddr, TcpStream};
 
     let addr: SocketAddr = format!("127.0.0.1:{port}")
@@ -117,12 +106,6 @@ fn wait_for_server(app: &tauri::AppHandle, port: u16) -> Result<(), String> {
     while std::time::Instant::now() < deadline {
         if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
             return Ok(());
-        }
-        if server_exited(app) {
-            return Err(
-                "The local DhakaFLIX server stopped before it was ready. Check that Node.js 20 or newer is installed and start DhakaFLIX again."
-                    .to_string(),
-            );
         }
         std::thread::sleep(SERVER_POLL_INTERVAL);
     }
@@ -146,7 +129,7 @@ fn show_startup_error(app: &tauri::AppHandle, message: &str) {
 
 #[cfg(not(debug_assertions))]
 fn wait_and_navigate(app: tauri::AppHandle, port: u16) {
-    match wait_for_server(&app, port) {
+    match wait_for_server(port) {
         Ok(()) => {
             if let Ok(url) = local_server_url(port).parse::<tauri::Url>() {
                 if let Some(window) = app.get_webview_window("main") {
@@ -163,15 +146,11 @@ fn wait_and_navigate(app: tauri::AppHandle, port: u16) {
 
 fn main() {
     tauri::Builder::default()
-        .manage(ServerProcess(Mutex::new(None)))
         .setup(|app| {
             #[cfg(not(debug_assertions))]
             {
-                match start_next_server(app.handle()) {
-                    Ok((port, child)) => {
-                        if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
-                            *guard = Some(child);
-                        }
+                match start_local_server(app.handle()) {
+                    Ok(port) => {
                         let handle = app.handle().clone();
                         std::thread::spawn(move || wait_and_navigate(handle, port));
                     }
@@ -187,18 +166,7 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building DhakaFLIX")
-        .run(|app_handle, event| {
-            if let RunEvent::Exit = event {
-                if let Some(state) = app_handle.try_state::<ServerProcess>() {
-                    if let Ok(mut guard) = state.0.lock() {
-                        if let Some(mut child) = guard.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                        }
-                    }
-                }
-            }
-        });
+        .run(|_app_handle, _event| {});
 }
 
 #[cfg(test)]
@@ -210,13 +178,7 @@ mod tests {
         assert_eq!(local_server_url(3456), "http://127.0.0.1:3456/");
     }
 
-    #[test]
-    fn picked_port_can_be_bound() {
-        let port = pick_free_port().expect("a free port is available");
-        assert_ne!(port, 0);
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
-    }
-
+    #[cfg(any(not(debug_assertions), test))]
     #[test]
     fn js_message_escapes_special_characters() {
         assert_eq!(

@@ -18,7 +18,7 @@ import {
   BookmarkCheck,
   X,
 } from "lucide-react";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { DhakaFlixStream, DhakaEpisode, DhakaSeason } from "@/lib/dhakaflix";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
 import { SiteHeader } from "@/components/site-header";
@@ -205,19 +205,22 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     }
 
     let isMounted = true;
+    const controller = new AbortController();
+    setMovie(null);
     setMovieLoading(true);
 
-    fetch(`/api/media/movie?id=${encodeURIComponent(id)}`)
+    fetch(`/api/media/movie?id=${encodeURIComponent(id)}`, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error("Not found");
         return res.json();
       })
       .then((data) => {
-        if (isMounted && data.movie) {
-          setMovie(data.movie);
+        if (isMounted) {
+          setMovie(data.movie ?? null);
         }
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "AbortError") return;
         console.error("Failed to fetch movie details:", err);
       })
       .finally(() => {
@@ -226,6 +229,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [id, initialMovie]);
 
@@ -391,6 +395,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       const res = await fetch(
         `/api/media/trailer?title=${encodeURIComponent(cleanTitle || movie.title)}&year=${movie.year}&type=${isSeries ? "tv" : "movie"}`
       );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.embedUrl) {
         setTrailerData(data);
@@ -516,7 +521,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
           activeCategory="home"
           onSelectCategory={handleSelectCategory}
           onSearch={handleSearch}
-          onSelectMovie={(m) => router.push(`/movie/${encodeURIComponent(m.id)}`)}
+          onSelectMovie={(m) => router.push(`/movie?id=${encodeURIComponent(m.id)}`)}
           onHomeClick={() => router.push("/")}
         />
         <div className="flex-1 flex flex-col items-center justify-center p-8 space-y-4">
@@ -534,7 +539,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
           activeCategory="home"
           onSelectCategory={handleSelectCategory}
           onSearch={handleSearch}
-          onSelectMovie={(m) => router.push(`/movie/${encodeURIComponent(m.id)}`)}
+          onSelectMovie={(m) => router.push(`/movie?id=${encodeURIComponent(m.id)}`)}
           onHomeClick={() => router.push("/")}
         />
         <div className="flex-1 max-w-xl mx-auto px-4 py-20 text-center space-y-5">
@@ -572,7 +577,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         activeCategory="home"
         onSelectCategory={handleSelectCategory}
         onSearch={handleSearch}
-        onSelectMovie={(m) => router.push(`/movie/${encodeURIComponent(m.id)}`)}
+        onSelectMovie={(m) => router.push(`/movie?id=${encodeURIComponent(m.id)}`)}
         onHomeClick={() => router.push("/")}
       />
 

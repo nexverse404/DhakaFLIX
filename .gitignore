@@ -54,5 +54,5 @@ next-env.d.ts
 # Tauri desktop build
 /src-tauri/target/
 /src-tauri/gen/
-/src-tauri/next-server/*
-!/src-tauri/next-server/.gitkeep
+/src-tauri/web/*
+!/src-tauri/web/.gitkeep

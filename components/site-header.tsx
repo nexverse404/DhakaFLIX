@@ -21,7 +21,7 @@ import {
   Video,
   type LucideIcon,
 } from "lucide-react";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
 
 export interface NavCategoryGroup {
@@ -152,7 +152,7 @@ export function SiteHeader({
       } finally {
         if (!controller.signal.aborted) setLoadingSuggestions(false);
       }
-    }, 300);
+    }, 150);
 
     return () => {
       clearTimeout(timer);
@@ -173,7 +173,7 @@ export function SiteHeader({
     if (onSelectMovie) {
       onSelectMovie(movie);
     } else {
-      router.push(`/movie/${encodeURIComponent(movie.id)}`);
+      router.push(`/movie?id=${encodeURIComponent(movie.id)}`);
     }
   };
 

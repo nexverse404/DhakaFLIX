@@ -1,6 +1,6 @@
 "use client";
 
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 
 export interface WatchHistoryItem {
   id: string;

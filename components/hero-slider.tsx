@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { Info, ChevronLeft, ChevronRight, Star, Bookmark, Check } from "lucide-react";
-import { CatalogMovie } from "@/app/api/dhakaflix/catalog/route";
+import type { CatalogMovie } from "@/lib/catalog-types";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
 import { toggleWatchlist, isInWatchlist } from "@/lib/user-store";
 
@@ -134,7 +134,7 @@ function SlideItem({
         >
           {/* View Details */}
           <Link
-            href={`/movie/${encodeURIComponent(movie.id)}`}
+            href={`/movie?id=${encodeURIComponent(movie.id)}`}
             onClick={() => onSelectMovie?.(movie)}
             className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-[#e50914] hover:bg-red-700 text-white font-bold text-xs sm:text-sm shadow-xl shadow-red-950/50 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white min-h-[42px] cursor-pointer"
             title="View Details"

@@ -1,6 +1,6 @@
 {
   "name": "dhakaflix",
-  "version": "1.0.0",
+  "version": "1.0.11",
   "description": "An open-source user interface for enhancing the media browsing experience for users whose ISP provides access to DhakaFLIX BDIX servers.",
   "type": "module",
   "private": true,

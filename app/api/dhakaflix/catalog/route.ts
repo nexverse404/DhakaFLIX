@@ -1,25 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DHAKA_SECTIONS } from "@/lib/dhakaflix";
 import { getHomeCatalog, getCategoryCatalog } from "@/lib/catalog-store";
+import type { CatalogMovie } from "@/lib/catalog-types";
 
-export interface CatalogMovie {
-  id: string;
-  title: string;
-  rawName: string;
-  year: number;
-  quality: string;
-  serverUrl: string;
-  sourceServer: string;
-  category: string;
-  poster: string;
-  backdrop?: string;
-  overview?: string;
-  rating?: number;
-  modifiedDate: string;
-  videoUrl?: string;
-  videoFileName?: string;
-  videoFileSize?: string;
-}
+export type { CatalogMovie };
 
 const CACHE_HEADERS = {
   "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=600",
@@ -30,7 +14,9 @@ const CACHE_HEADERS = {
 // discovery runs in the client browser (see lib/dhakaflix-client.ts).
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const categoryKey = searchParams.get("category") || "movies1080p";
+  const rawCategory = searchParams.get("category") || "movies1080p";
+  // Only safe category keys can reach the catalog file reader.
+  const categoryKey = /^[a-zA-Z0-9_-]{1,64}$/.test(rawCategory) ? rawCategory : "movies1080p";
   const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
   const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "24", 10) || 24, 1), 100);
   const startIndex = (page - 1) * limit;

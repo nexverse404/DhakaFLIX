@@ -5,6 +5,8 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - master
 
 permissions:
   contents: write
@@ -12,6 +14,10 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.platform }}
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref_type == 'tag' ||
+      contains(github.event.head_commit.message, 'release:')
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -33,9 +39,6 @@ jobs:
         with:
           node-version: 20
           cache: npm
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
 
       - name: Install Linux system dependencies
         if: matrix.platform == 'linux'
@@ -76,10 +79,53 @@ jobs:
   release:
     name: Create draft release
     needs: build
-    if: github.ref_type == 'tag'
+    if: needs.build.result == 'success'
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: release
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            version="$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
+            tag="v${version}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Keep only the current release tag and draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.release.outputs.tag }}"
+          repo="${{ github.repository }}"
+
+          # Create the tag on this commit if it does not exist yet.
+          if ! gh api "repos/${repo}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            gh api -X POST "repos/${repo}/git/refs" \
+              -f "ref=refs/tags/${tag}" \
+              -f "sha=${GITHUB_SHA}"
+          fi
+
+          # Delete older version tags. Only the current release tag stays.
+          gh api --paginate "repos/${repo}/git/matching-refs/tags/v" --jq '.[].ref' | while read -r ref; do
+            name="${ref#refs/tags/}"
+            if [ -n "$name" ] && [ "$name" != "$tag" ]; then
+              gh api -X DELETE "repos/${repo}/git/refs/tags/${name}" || true
+            fi
+          done
+
+          # Delete older draft releases so only one draft is left.
+          gh api --paginate "repos/${repo}/releases" --jq ".[] | select(.draft == true and .tag_name != \"${tag}\") | .id" | while read -r id; do
+            if [ -n "$id" ]; then
+              gh api -X DELETE "repos/${repo}/releases/${id}" || true
+            fi
+          done
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -96,8 +142,8 @@ jobs:
               \( -iname '*.AppImage' -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.msi' -o -iname '*.exe' \) \
               -print0
           )
-          gh release create "${{ github.ref_name }}" \
+          gh release create "${{ steps.release.outputs.tag }}" \
             --repo "${{ github.repository }}" \
             --draft \
-            --title "DhakaFLIX ${{ github.ref_name }}" \
+            --title "DhakaFLIX ${{ steps.release.outputs.tag }}" \
             "${assets[@]}"
