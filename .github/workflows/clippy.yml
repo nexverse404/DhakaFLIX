@@ -23,7 +23,19 @@ jobs:
           components: clippy
 
       - name: Run Clippy
-        run: cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets -- -D warnings
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
+          status=$?
+          grep -E 'error(\[|:)|warning:' /tmp/core-clippy.log | head -20 | while IFS= read -r line; do
+            line=${line//%/%25}
+            line=${line//$'\r'/%0D}
+            line=${line//$'\n'/%0A}
+            echo "::error::$line"
+          done
+          cat /tmp/core-clippy.log
+          exit "$status"
 
       - name: Run tests
         run: cargo test --manifest-path crates/dhakaflix-core/Cargo.toml
@@ -47,4 +59,16 @@ jobs:
           components: clippy
 
       - name: Run Clippy
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
+          status=$?
+          grep -E 'error(\[|:)|warning:' /tmp/desktop-clippy.log | head -20 | while IFS= read -r line; do
+            line=${line//%/%25}
+            line=${line//$'\r'/%0D}
+            line=${line//$'\n'/%0A}
+            echo "::error::$line"
+          done
+          cat /tmp/desktop-clippy.log
+          exit "$status"
