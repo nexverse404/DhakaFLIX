@@ -29,7 +29,9 @@ jobs:
           CARGO_TERM_COLOR=never cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
-            tail -40 /tmp/core-clippy.log | while IFS= read -r line; do
+            diagnostics=$(grep -E -A4 'error|failed|panicked|warning:' /tmp/core-clippy.log | head -10)
+            if [ -z "$diagnostics" ]; then diagnostics=$(tail -10 /tmp/core-clippy.log); fi
+            printf '%s\n' "$diagnostics" | while IFS= read -r line; do
               line=${line//%/%25}
               line=${line//$'\r'/%0D}
               line=${line//$'\n'/%0A}
@@ -67,7 +69,9 @@ jobs:
           CARGO_TERM_COLOR=never cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
-            tail -40 /tmp/desktop-clippy.log | while IFS= read -r line; do
+            diagnostics=$(grep -E -A4 'error|failed|panicked|warning:' /tmp/desktop-clippy.log | head -10)
+            if [ -z "$diagnostics" ]; then diagnostics=$(tail -10 /tmp/desktop-clippy.log); fi
+            printf '%s\n' "$diagnostics" | while IFS= read -r line; do
               line=${line//%/%25}
               line=${line//$'\r'/%0D}
               line=${line//$'\n'/%0A}
