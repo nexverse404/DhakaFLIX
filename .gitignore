@@ -56,3 +56,6 @@ next-env.d.ts
 /src-tauri/gen/
 /src-tauri/web/*
 !/src-tauri/web/.gitkeep
+
+# Standalone pure-Rust core/importer build output
+/crates/*/target/

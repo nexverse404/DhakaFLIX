@@ -6,6 +6,10 @@ import {
   parseDhakaUrl,
 } from "../lib/local-proxy";
 import {
+  fetchDhakaWithValidatedRedirects,
+  readLimitedListing,
+} from "../lib/local-proxy";
+import {
   buildLocalDownloadUrl,
   buildLocalListUrl,
   buildLocalStreamUrl,
@@ -55,6 +59,33 @@ test("stream URLs unwrap and stay on DhakaFLIX", () => {
   assert.equal(
     unwrapStreamUrl(encodedFile),
     "http://172.16.50.14/Movie%20(2025)/my%20file.mkv"
+  );
+});
+
+test("proxy redirects are revalidated and listings are byte capped", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "http://example.com/steal" },
+    });
+  };
+  try {
+    await assert.rejects(
+      fetchDhakaWithValidatedRedirects(new URL("http://172.16.50.14/start")),
+      /allowed subnet/
+    );
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const large = new Uint8Array(2 * 1024 * 1024 + 1);
+  await assert.rejects(
+    readLimitedListing(new Response(large)),
+    /too large/
   );
 });
 

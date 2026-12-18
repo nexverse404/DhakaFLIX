@@ -550,7 +550,7 @@ function SearchSuggestionRow({
             {movie.title}
           </h4>
           <div className="flex items-center gap-2 text-[11px] text-neutral-400 mt-0.5">
-            <span>{movie.year}</span>
+            <span>{movie.year ?? "Unknown"}</span>
             <span>•</span>
             <span className="text-[#e50914] font-semibold">{movie.quality}</span>
             <span>•</span>

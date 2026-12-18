@@ -26,6 +26,7 @@ const nextConfig: NextConfig = {
     "*.trycloudflare.com",
     "*.freebuff.site",
     "*.agent37.app",
+    "*.e2b.app",
   ],
   ...(isTauriBuild
     ? {}
@@ -34,7 +35,11 @@ const nextConfig: NextConfig = {
           // Routes that read catalog JSON from disk need the catalog bundle.
           "/api/dhakaflix/catalog": ["./public/catalog/**/*"],
           "/api/search": ["./public/catalog/**/*"],
-          "/api/media/*": ["./public/catalog/**/*"],
+          "/api/media/*": [
+            "./public/catalog/**/*",
+            "./public/metadata/**/*",
+            "./data/metadata/**/*",
+          ],
         },
         // Old shared links used /movie/<id>. The static desktop app uses
         // /movie?id=<id>, so keep the old web links working.
@@ -46,7 +51,9 @@ const nextConfig: NextConfig = {
           return [
             {
               source: "/movi.wasm",
-              headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+              // movi.wasm is not content-hashed; revalidate it regularly so
+              // player updates are not hidden by a year-long immutable cache.
+              headers: [{ key: "Cache-Control", value: "public, max-age=3600, must-revalidate" }],
             },
             {
               source: "/catalog/:path*",

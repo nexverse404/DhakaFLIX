@@ -98,22 +98,25 @@ export function ContinueWatchingRail({
         className="flex gap-3 sm:gap-4 overflow-x-auto pb-3 pt-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.map((item) => {
-          const isSeries = Boolean(item.isSeries || item.episodeNumber);
+          const isSeries = Boolean(
+            item.isSeries || item.seasonNumber !== undefined ||
+            (item.episodeNumber !== undefined && item.episodeNumber !== null)
+          );
 
           // Convert to CatalogMovie for the Details Modal
           const asCatalogMovie: CatalogMovie = {
-            id: item.id,
+            id: item.catalogId || item.id,
             title: item.title,
             rawName: item.title,
-            year: item.year || new Date().getFullYear(),
-            quality: item.quality || "1080p",
+            year: item.year,
+            quality: item.quality || "Unknown",
             serverUrl: item.serverUrl || "",
             sourceServer: item.sourceServer || "Server 14",
             category: item.category || (isSeries ? "TV & Web Series" : "Movies"),
             poster: item.poster || "",
             backdrop: item.backdrop,
             rating: item.rating,
-            modifiedDate: "2026",
+            modifiedDate: item.year ? String(item.year) : "Unknown",
             videoUrl: item.videoUrl,
           };
 
@@ -156,9 +159,9 @@ export function ContinueWatchingRail({
 
                 {/* Episode / Quality Badge */}
                 <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5">
-                  {isSeries && item.seasonNumber ? (
+                  {isSeries ? (
                     <span className="bg-[#e50914] text-white text-[10px] font-black px-2 py-0.5 rounded shadow">
-                      S{item.seasonNumber} · E{item.episodeNumber || 1}
+                      S{item.seasonNumber ?? "?"} · E{item.episodeNumber ?? "?"}
                     </span>
                   ) : (
                     <span className="bg-black/70 text-white text-[10px] font-bold px-2 py-0.5 rounded border border-white/10">
@@ -176,7 +179,7 @@ export function ContinueWatchingRail({
               {/* Bottom Metadata & Play Bar */}
               <div className="p-3 space-y-2">
                 <Link
-                  href={`/movie?id=${encodeURIComponent(item.id)}`}
+                  href={`/movie?id=${encodeURIComponent(item.catalogId || item.id)}`}
                   onClick={() => onSelectMovie?.(asCatalogMovie)}
                   className="cursor-pointer group/title block"
                 >
@@ -193,7 +196,7 @@ export function ContinueWatchingRail({
                 {/* Quick Actions */}
                 <div className="flex items-center gap-2 pt-1">
                   <Link
-                    href={`/movie?id=${encodeURIComponent(item.id)}`}
+                    href={`/movie?id=${encodeURIComponent(item.catalogId || item.id)}`}
                     onClick={() => onSelectMovie?.(asCatalogMovie)}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold transition shadow-md active:scale-95"
                   >
@@ -202,7 +205,7 @@ export function ContinueWatchingRail({
                   </Link>
 
                   <Link
-                    href={`/movie?id=${encodeURIComponent(item.id)}`}
+                    href={`/movie?id=${encodeURIComponent(item.catalogId || item.id)}`}
                     onClick={() => onSelectMovie?.(asCatalogMovie)}
                     className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white text-xs font-semibold border border-white/10 transition active:scale-95 cursor-pointer"
                   >

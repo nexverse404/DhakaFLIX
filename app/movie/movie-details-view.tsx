@@ -19,12 +19,13 @@ import {
   X,
 } from "lucide-react";
 import type { CatalogMovie } from "@/lib/catalog-types";
-import { DhakaFlixStream, DhakaEpisode, DhakaSeason } from "@/lib/dhakaflix";
+import { DhakaFlixStream, DhakaEpisode, DhakaEpisodeVariant, DhakaSeason } from "@/lib/dhakaflix";
 import { MoviePosterPlaceholder } from "@/components/movie-poster-placeholder";
 import { SiteHeader } from "@/components/site-header";
 import { MobileNavBar } from "@/components/mobile-nav-bar";
 import { VideoPlayerModal, BuiltInPlayerSource } from "@/components/video-player-modal";
 import { addToWatchHistory, isInWatchlist, toggleWatchlist } from "@/lib/user-store";
+import { classifyMedia } from "@/lib/media-classification";
 import { isLocalPlaybackAvailable, useLocalPlayback } from "@/lib/app-mode";
 import {
   resolveClientStreams,
@@ -36,6 +37,14 @@ import {
   buildLocalStreamUrl,
   buildLocalDownloadUrl,
 } from "@/lib/relay-config";
+
+function episodeNumberLabel(value: number | null | undefined): string {
+  return value === null || value === undefined ? "?" : String(value);
+}
+
+function seasonNumberLabel(value: number | null | undefined): string {
+  return value === null || value === undefined ? "?" : String(value);
+}
 
 function YoutubeIcon({ className = "w-4 h-4", ...props }: React.SVGProps<SVGSVGElement>) {
   return (
@@ -69,7 +78,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
   // TV & Web Series Episode Collection State
   const [isSeries, setIsSeries] = useState(false);
   const [seasons, setSeasons] = useState<DhakaSeason[]>([]);
-  const [activeSeasonNumber, setActiveSeasonNumber] = useState(1);
+  const [activeSeasonNumber, setActiveSeasonNumber] = useState<number | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState<DhakaEpisode | null>(null);
 
   // Built-in Browser Video Player State
@@ -245,12 +254,13 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
     const movieWithSeasons = movie as CatalogMovieWithSeasons;
     const snapshotSeasons = Array.isArray(movieWithSeasons.seasons) ? movieWithSeasons.seasons : [];
-    const isLikelySeries =
-      snapshotSeasons.length > 0 ||
-      Boolean(movie.category && /tv|series|anime|cartoon|korean|show|drama/i.test(movie.category)) ||
-      Boolean(movie.serverUrl && /\/TV-WEB-Series\/|\/TV%20Series\/|\/TV Series\/|\/Anime|\/Cartoon|Season/i.test(movie.serverUrl)) ||
-      Boolean(movie.rawName && /[\(\[]?(?:TV\s+(?:Mini\s+)?Series|Season|\bS\d+\b)[^\)\]]*[\)\]]?/i.test(movie.rawName)) ||
-      Boolean(movie.title && /[\(\[]?(?:TV\s+(?:Mini\s+)?Series|Season|\bS\d+\b)[^\)\]]*[\)\]]?/i.test(movie.title));
+    const isLikelySeries = classifyMedia({
+      category: movie.category,
+      serverUrl: movie.serverUrl,
+      rawName: movie.rawName || movie.videoFileName,
+      title: movie.title,
+      hasSnapshotSeasons: snapshotSeasons.length > 0,
+    }) === "series";
 
     // Remote builds (Vercel) show catalog details only. Skip live folder scans.
     if (!isLocalPlaybackAvailable()) {
@@ -268,6 +278,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     }
 
     let cancelled = false;
+    const controller = new AbortController();
 
     if (isLikelySeries) {
       setLoadingStreams(true);
@@ -282,7 +293,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         setSelectedEpisode(firstSnapshot.episodes[0] || null);
       }
 
-      resolveClientSeasons(movieWithSeasons)
+      resolveClientSeasons(movieWithSeasons, controller.signal)
         .then((resolvedSeasons) => {
           if (cancelled) return;
           const finalSeasons = resolvedSeasons.length > 0 ? resolvedSeasons : snapshotSeasons;
@@ -293,7 +304,8 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
             setSelectedEpisode(firstSeason.episodes[0] || null);
           }
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
+          if (err instanceof Error && err.name === "AbortError") return;
           console.error("Error finding episodes:", err);
         })
         .finally(() => {
@@ -318,7 +330,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
             fileSizeFormatted: movie.videoFileSize || "",
             sourceServer: movie.sourceServer || "Server 14",
             category: movie.category,
-            modifiedDate: movie.modifiedDate || "2026",
+            modifiedDate: movie.modifiedDate || "Unknown",
           },
         ]);
         setLoadingStreams(false);
@@ -327,12 +339,13 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
         setLoadingStreams(true);
       }
 
-      resolveClientStreams(movie)
+      resolveClientStreams(movie, controller.signal)
         .then((liveStreams) => {
           if (cancelled) return;
           if (liveStreams.length > 0) setStreams(liveStreams);
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
+          if (err instanceof Error && err.name === "AbortError") return;
           console.error("Error finding streams:", err);
         })
         .finally(() => {
@@ -342,6 +355,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [movie]);
 
@@ -393,7 +407,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     try {
       const cleanTitle = movie.title.replace(/[\(\[]?TV\s+(?:Mini\s+)?Series[^\)\]]*[\)\]]?/i, "").trim();
       const res = await fetch(
-        `/api/media/trailer?title=${encodeURIComponent(cleanTitle || movie.title)}&year=${movie.year}&type=${isSeries ? "tv" : "movie"}`
+        `/api/media/trailer?title=${encodeURIComponent(cleanTitle || movie.title)}&year=${movie.year ?? ""}&type=${isSeries ? "tv" : "movie"}`
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -430,11 +444,19 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     });
 
     const episode = episodeOverride ?? activeEpisode;
+    const historyId = isSeries && episode
+      ? episode.episodeNumber === null || episode.episodeNumber === undefined
+        ? `${movie?.id || "series"}:unnumbered:${encodeURIComponent(streamUrl)}`
+        : episode.seasonNumber === null || episode.seasonNumber === undefined
+          ? `${movie?.id || "series"}:stream:${encodeURIComponent(streamUrl)}`
+          : `${movie?.id || "series"}:S${episode.seasonNumber}E${episode.episodeNumber}`
+      : movie?.id || encodeURIComponent(streamUrl);
     addToWatchHistory({
-      id: movie?.id || encodeURIComponent(streamUrl),
+      id: historyId,
+      catalogId: movie?.id,
       title: movie?.title || title,
       year: movie?.year,
-      quality: movie?.quality,
+      quality: episode?.quality || movie?.quality,
       poster: movie?.poster,
       backdrop: movie?.backdrop,
       rating: movie?.rating,
@@ -443,9 +465,9 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       category: movie?.category,
       sourceServer: movie?.sourceServer,
       isSeries,
-      seasonNumber: isSeries ? activeSeasonNumber : undefined,
+      seasonNumber: isSeries && episode ? episode.seasonNumber : undefined,
       seasonName: isSeries ? currentSeason?.seasonName : undefined,
-      episodeNumber: isSeries ? episode?.episodeNumber : undefined,
+      episodeNumber: isSeries && episode ? episode.episodeNumber : undefined,
       episodeTitle: isSeries ? episode?.title : undefined,
     });
   };
@@ -456,7 +478,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       if (activeEpisode) {
         openBuiltInPlayer(
           activeEpisode.streamUrl,
-          `${movie.title} S${activeSeasonNumber}E${activeEpisode.episodeNumber} - ${activeEpisode.title}`,
+          `${movie.title} S${seasonNumberLabel(activeSeasonNumber)}E${episodeNumberLabel(activeEpisode.episodeNumber)} - ${activeEpisode.title}`,
           activeEpisode
         );
       } else {
@@ -483,7 +505,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     ? activeEpisode.streamUrl
     : primaryStream?.streamUrl || movie?.videoUrl || (movie?.serverUrl && !movie.serverUrl.endsWith("/") ? movie.serverUrl : "");
   const primaryTitle = activeEpisode
-    ? `${movie?.title} S${activeSeasonNumber}E${activeEpisode.episodeNumber} - ${activeEpisode.title}`
+    ? `${movie?.title} S${seasonNumberLabel(activeSeasonNumber)}E${episodeNumberLabel(activeEpisode.episodeNumber)} - ${activeEpisode.title}`
     : movie?.title || "DhakaFlix Media";
   const fileSize = !isSeries
     ? movie?.videoFileSize || primaryStream?.fileSizeFormatted || primaryStream?.fileSize
@@ -692,7 +714,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                 {movie.quality}
               </span>
 
-              <span className="font-semibold text-white">{movie.year}</span>
+              <span className="font-semibold text-white">{movie.year ?? "Unknown"}</span>
 
               {movie.category && (
                 <>
@@ -749,7 +771,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                 title={
                   isSeries
                     ? activeEpisode
-                      ? `Watch S${activeSeasonNumber}:E${activeEpisode.episodeNumber} in the built-in player`
+                      ? `Watch S${seasonNumberLabel(activeSeasonNumber)}:E${episodeNumberLabel(activeEpisode.episodeNumber)} in the built-in player`
                       : "Select an episode below to stream"
                     : "Watch right here in the built-in player (MKV, MP4, HEVC/H.265, 4K & 8K)"
                 }
@@ -765,7 +787,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                     <span className="font-bold tracking-wide">
                       {isSeries
                         ? activeEpisode
-                          ? `Watch E${activeEpisode.episodeNumber}`
+                          ? `Watch E${episodeNumberLabel(activeEpisode.episodeNumber)}`
                           : "Select Episode Below"
                         : "Watch Now"}
                     </span>
@@ -782,13 +804,13 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                   className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 sm:px-6 py-3.5 rounded-xl bg-neutral-800/90 hover:bg-neutral-700 text-white text-sm font-bold border border-white/10 hover:border-white/20 transition min-h-[48px] active:scale-95 shadow-lg shadow-black/40 cursor-pointer shrink-0"
                   title={
                     isSeries && activeEpisode
-                      ? `Download S${activeSeasonNumber}:E${activeEpisode.episodeNumber} (${activeEpisode.fileSize || "Video"})`
+                      ? `Download S${seasonNumberLabel(activeSeasonNumber)}:E${episodeNumberLabel(activeEpisode.episodeNumber)} (${activeEpisode.fileSize || "Video"})`
                       : `Download ${movie.title} directly`
                   }
                 >
                   <Download className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="font-bold tracking-wide">
-                    {isSeries && activeEpisode ? `Download E${activeEpisode.episodeNumber}` : "Download"}
+                    {isSeries && activeEpisode ? `Download E${episodeNumberLabel(activeEpisode.episodeNumber)}` : "Download"}
                   </span>
                 </a>
               )}
@@ -940,7 +962,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                     const isSelected = s.seasonNumber === activeSeasonNumber;
                     return (
                       <button
-                        key={s.seasonNumber}
+                        key={s.seasonNumber ?? s.seasonName}
                         onClick={() => {
                           setActiveSeasonNumber(s.seasonNumber);
                           if (s.episodes.length > 0) {
@@ -985,11 +1007,28 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                   const isPlaying = canStream && activeEpisode?.id === ep.id;
                   const epThumb = ep.still || movie.backdrop || movie.poster;
 
-                  const episodeTitle = `${movie.title} S${activeSeasonNumber}E${ep.episodeNumber} - ${ep.title}`;
+                  const episodeTitle = `${movie.title} S${seasonNumberLabel(activeSeasonNumber)}E${episodeNumberLabel(ep.episodeNumber)} - ${ep.title}`;
 
                   const playCurrentEpisode = () => {
                     setSelectedEpisode(ep);
                     openBuiltInPlayer(ep.streamUrl, episodeTitle, ep);
+                  };
+
+                  const playVariant = (variant: DhakaEpisodeVariant) => {
+                    const variantEpisode: DhakaEpisode = {
+                      ...ep,
+                      fileName: variant.fileName,
+                      streamUrl: variant.streamUrl,
+                      fileSize: variant.fileSize,
+                      date: variant.date,
+                      quality: variant.quality,
+                    };
+                    setSelectedEpisode(ep);
+                    openBuiltInPlayer(
+                      variant.streamUrl,
+                      `${episodeTitle} (${variant.quality})`,
+                      variantEpisode
+                    );
                   };
 
                   return (
@@ -1039,7 +1078,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
 
                         {/* Episode Number Pill */}
                         <div className="absolute top-2 left-2 bg-black/85 backdrop-blur-sm px-2 py-0.5 rounded text-[11px] font-black text-amber-400 font-mono tracking-tight shadow border border-white/10">
-                          EP {ep.episodeNumber}
+                          EP {episodeNumberLabel(ep.episodeNumber)}
                         </div>
 
                         {/* File Size Badge */}
@@ -1072,9 +1111,9 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                         <div className="space-y-1 min-w-0">
                           <h3
                             className="text-xs sm:text-sm font-bold text-white group-hover:text-amber-400 transition truncate leading-snug"
-                            title={`${ep.episodeNumber}. ${ep.title}`}
+                            title={`${episodeNumberLabel(ep.episodeNumber)}. ${ep.title}`}
                           >
-                            {ep.episodeNumber}. {ep.title}
+                            {episodeNumberLabel(ep.episodeNumber)}. {ep.title}
                           </h3>
 
                           {ep.overview ? (
@@ -1091,6 +1130,29 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                           )}
                         </div>
 
+                        {canStream && ep.variants && ep.variants.length > 1 && (
+                          <div className="flex flex-wrap gap-1" aria-label={`Qualities for episode ${episodeNumberLabel(ep.episodeNumber)}`}>
+                            {ep.variants.map((variant) => (
+                              <button
+                                key={variant.id}
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  playVariant(variant);
+                                }}
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                                  variant.id === ep.variants?.[0]?.id
+                                    ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
+                                    : "border-white/10 bg-white/5 text-neutral-400 hover:text-white"
+                                }`}
+                                title={`Play ${variant.fileName}`}
+                              >
+                                {variant.quality}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
                         {/* Episode Actions Footer (desktop app only) */}
                         {canStream && (
                           <div className="flex items-center gap-1.5 pt-2 border-t border-white/5 mt-auto">
@@ -1101,7 +1163,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                                 playCurrentEpisode();
                               }}
                               className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-[#e50914] hover:bg-red-600 text-white text-[11px] font-bold shadow-sm transition active:scale-95 cursor-pointer"
-                              title={`Watch Episode ${ep.episodeNumber} in the built-in player`}
+                              title={`Watch Episode ${episodeNumberLabel(ep.episodeNumber)} in the built-in player`}
                             >
                               <Play className="w-3 h-3 fill-white" />
                               <span>Play</span>
@@ -1114,12 +1176,12 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 showToast({
-                                  text: `Starting download for Episode ${ep.episodeNumber}...`,
+                                  text: `Starting download for Episode ${episodeNumberLabel(ep.episodeNumber)}...`,
                                   type: "success",
                                 });
                               }}
                               className="p-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 transition flex items-center justify-center min-w-[30px] min-h-[30px] cursor-pointer"
-                              title={`Download Episode ${ep.episodeNumber} (${ep.fileSize || "Video"})`}
+                              title={`Download Episode ${episodeNumberLabel(ep.episodeNumber)} (${ep.fileSize || "Video"})`}
                             >
                               <Download className="w-3.5 h-3.5" />
                             </a>

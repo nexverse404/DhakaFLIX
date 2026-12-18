@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::server::{text_response, AppState};
 
+const MAX_LISTING_BYTES: usize = 2 * 1024 * 1024;
 const FORWARDED_HEADERS: [&str; 6] = [
     "content-type",
     "content-length",
@@ -50,7 +51,7 @@ pub fn dhaka_redirect_policy() -> reqwest::redirect::Policy {
         } else if parse_dhaka_url(Some(attempt.url().as_str())).is_some() {
             attempt.follow()
         } else {
-            attempt.stop()
+            attempt.error("redirect left the DhakaFLIX subnet")
         }
     })
 }
@@ -129,7 +130,7 @@ pub async fn local_list(
         .send()
         .await;
 
-    let Ok(upstream) = res else {
+    let Ok(mut upstream) = res else {
         return text_response(
             StatusCode::BAD_GATEWAY,
             "DhakaFLIX folder not reachable",
@@ -144,7 +145,40 @@ pub async fn local_list(
             None,
         );
     }
-    let text = upstream.text().await.unwrap_or_default();
+    if upstream
+        .content_length()
+        .is_some_and(|length| length > MAX_LISTING_BYTES as u64)
+    {
+        return text_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "DhakaFLIX folder listing is too large",
+            None,
+        );
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_LISTING_BYTES {
+                    return text_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "DhakaFLIX folder listing is too large",
+                        None,
+                    );
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Could not read DhakaFLIX folder listing",
+                    None,
+                );
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let mut response = Response::new(Body::from(text));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
@@ -183,12 +217,19 @@ pub async fn local_stream(
     }
     request = request.header(header::ACCEPT, "*/*");
 
-    let upstream = match request.send().await {
-        Ok(response) => response,
-        Err(_) => {
+    let upstream = match tokio::time::timeout(Duration::from_secs(30), request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => {
             return text_response(
                 StatusCode::BAD_GATEWAY,
                 "DhakaFLIX stream not reachable",
+                None,
+            )
+        }
+        Err(_) => {
+            return text_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "DhakaFLIX stream response timed out",
                 None,
             )
         }
@@ -213,9 +254,8 @@ pub async fn local_stream(
             }
         }
     }
-    if !response_headers.contains_key(header::ACCEPT_RANGES) {
-        response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    }
+    // Only relay Range support actually advertised by the upstream. A 200
+    // response to a Range request is a valid full response, not proof of 206.
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response_headers.insert(
         HeaderName::from_static("x-content-type-options"),

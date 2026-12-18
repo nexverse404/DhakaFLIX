@@ -4,7 +4,7 @@ import { Film, Clapperboard, Video } from "lucide-react";
 
 interface MoviePosterPlaceholderProps {
   title: string;
-  year?: number | string;
+  year?: number | string | null;
   quality?: string;
   category?: string;
   size?: "card" | "thumb" | "modal" | "banner";
@@ -61,7 +61,7 @@ export function MoviePosterPlaceholder({
           </span>
         </div>
         <div className="w-full pt-1.5 border-t border-white/5 z-10 flex items-center justify-between text-[9px] text-neutral-500 font-mono">
-          <span>{year || "2026"}</span>
+          <span>{year || "Unknown"}</span>
           <span>BDIX 1Gbps</span>
         </div>
       </div>

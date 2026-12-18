@@ -1,14 +1,22 @@
 import { NextResponse } from "next/server";
-import { getTrendingMedia } from "@/lib/tmdb";
+import { getMetadataList } from "@/lib/tmdb";
 
 export async function GET() {
   try {
-    const results = await getTrendingMedia("all", "day");
+    const { results, source } = await getMetadataList("/trending/all/day");
     return NextResponse.json(
-      { results },
+      {
+        results,
+        source,
+        isLive: source === "tmdb-live",
+        notice: source === "local-snapshot"
+          ? "Local metadata snapshot only; this is not a live TMDb trending list."
+          : undefined,
+      },
       { headers: { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400" } }
     );
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message, results: [] }, { status: 500 });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Metadata request failed";
+    return NextResponse.json({ error: message, results: [], source: "unavailable" }, { status: 500 });
   }
 }

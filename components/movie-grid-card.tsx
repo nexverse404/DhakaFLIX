@@ -20,7 +20,7 @@ export function MovieGridCard({ movie, onSelectMovie }: MovieGridCardProps) {
   return (
     <Link
       href={`/movie?id=${encodeURIComponent(movie.id)}`}
-      aria-label={`${movie.title} (${movie.year})`}
+      aria-label={`${movie.title} (${movie.year ?? "Unknown"})`}
       onClick={() => {
         if (onSelectMovie) {
           onSelectMovie(movie);
@@ -90,7 +90,7 @@ export function MovieGridCard({ movie, onSelectMovie }: MovieGridCardProps) {
         </h3>
 
         <div className="flex items-center justify-between text-xs text-neutral-400">
-          <span>{movie.year}</span>
+          <span>{movie.year ?? "Unknown"}</span>
           {movie.rating ? (
             <span className="flex items-center gap-1 text-amber-400 font-medium">
               <Star className="w-3 h-3 fill-amber-400" />

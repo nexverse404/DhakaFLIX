@@ -99,7 +99,7 @@ function SlideItem({
             {movie.quality}
           </span>
           <span className="text-xs text-neutral-300 font-medium">
-            {movie.year}
+            {movie.year ?? "Unknown"}
           </span>
           {movie.rating ? (
             <span className="flex items-center gap-1 text-amber-400 text-xs font-bold bg-amber-950/40 px-2 py-0.5 rounded border border-amber-500/20">

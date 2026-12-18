@@ -593,6 +593,7 @@ version = "1.0.11"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "dhakaflix-core",
  "flate2",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -601,6 +602,16 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "dhakaflix-core"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

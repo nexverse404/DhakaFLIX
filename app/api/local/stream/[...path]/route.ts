@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import {
+  fetchDhakaWithValidatedRedirects,
   guessVideoContentType,
   isLocalRequestHost,
   parseDhakaUrl,
@@ -48,18 +49,23 @@ async function handleStream(request: NextRequest) {
   if (ifRange) upstreamHeaders.set("If-Range", ifRange);
   upstreamHeaders.set("Accept", "*/*");
 
+  // Bound connection/header waits without putting a total deadline on the
+  // video body. A movie can legitimately stream for much longer than 30s.
+  const headerController = new AbortController();
+  const headerTimer = setTimeout(() => headerController.abort(), 30000);
   let upstream: Response;
   try {
-    upstream = await fetch(target.href, {
+    upstream = await fetchDhakaWithValidatedRedirects(target, {
       method: request.method === "HEAD" ? "HEAD" : "GET",
       headers: upstreamHeaders,
       cache: "no-store",
-      redirect: "follow",
-      // Stop the upstream download as soon as the player closes the stream.
-      signal: request.signal,
+      // Keep client-disconnect cancellation after the header timer is cleared.
+      signal: AbortSignal.any([request.signal, headerController.signal]),
     });
   } catch {
     return new Response("DhakaFLIX stream not reachable", { status: 502 });
+  } finally {
+    clearTimeout(headerTimer);
   }
 
   const headers = new Headers();
@@ -72,7 +78,8 @@ async function handleStream(request: NextRequest) {
     const guessed = guessVideoContentType(fileName);
     if (guessed) headers.set("Content-Type", guessed);
   }
-  if (!headers.has("accept-ranges")) headers.set("Accept-Ranges", "bytes");
+  // Relay only upstream Range capability; never claim 206 support for a
+  // server that returned an ordinary full response.
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
 

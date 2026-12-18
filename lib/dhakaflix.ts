@@ -1,3 +1,5 @@
+import { detectQuality } from "./media-classification";
+
 // Shared DhakaFLIX types and catalog helpers.
 // The app only reads the static catalog snapshots in public/catalog.
 // Live folder and episode scans run on the client device (lib/dhakaflix-client.ts)
@@ -5,7 +7,7 @@
 
 export interface DhakaFlixStream {
   title: string;
-  year?: number;
+  year?: number | null;
   quality: string;
   fileName: string;
   streamUrl: string;
@@ -18,10 +20,20 @@ export interface DhakaFlixStream {
   modifiedDate: string;
 }
 
+export interface DhakaEpisodeVariant {
+  id: string;
+  quality: string;
+  fileName: string;
+  streamUrl: string;
+  fileSize?: string;
+  date?: string;
+}
+
 export interface DhakaEpisode {
   id: string;
-  episodeNumber: number;
-  seasonNumber: number;
+  /** Null means the filename did not provide trustworthy episode evidence. */
+  episodeNumber: number | null;
+  seasonNumber: number | null;
   title: string;
   overview?: string;
   still?: string | null;
@@ -30,10 +42,13 @@ export interface DhakaEpisode {
   streamUrl: string;
   fileSize?: string;
   date?: string;
+  quality?: string;
+  /** Alternate encodes of this same logical episode, not duplicate episodes. */
+  variants?: DhakaEpisodeVariant[];
 }
 
 export interface DhakaSeason {
-  seasonNumber: number;
+  seasonNumber: number | null;
   seasonName: string;
   folderUrl: string;
   episodes: DhakaEpisode[];
@@ -230,16 +245,9 @@ export function parseFolderTitle(folderName: string) {
   title = title.replace(/[\(\[\-:,\s]+$/, "").trim();
   title = title.replace(/\s+/g, " ").trim();
 
-  let quality = "720p";
-  if (/2160p|4k/i.test(folderName)) quality = "4K UHD";
-  else if (/1080p/i.test(folderName)) quality = "1080p";
-  else if (/480p/i.test(folderName)) quality = "480p";
-  else if (/FitGirl/i.test(folderName)) quality = "FitGirl Repack";
-  else if (/DODI/i.test(folderName)) quality = "DODI Repack";
-  if (/Dual\s*Audio/i.test(folderName)) quality += " Dual Audio";
-  if (/Multi\s*Audio/i.test(folderName)) quality += " Multi Audio";
-  if (/IMAX/i.test(folderName)) quality += " IMAX";
-  if (/3D/i.test(folderName)) quality = "3D Half-SBS";
+  let quality = detectQuality(folderName);
+  if (quality === "Unknown" && /FitGirl/i.test(folderName)) quality = "FitGirl Repack";
+  else if (quality === "Unknown" && /DODI/i.test(folderName)) quality = "DODI Repack";
 
-  return { title: title || folderName, year: year || 2026, quality };
+  return { title: title || folderName, year, quality };
 }

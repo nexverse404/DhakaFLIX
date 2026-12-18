@@ -1,17 +1,17 @@
 import fs from "fs";
 import path from "path";
 import { catalogFileExists, readCategoryCatalog } from "./catalog-io";
+import { detectQuality } from "../lib/media-classification";
 
-const TMDB_API_KEY = "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || "";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
 
 const KOREAN_URL = "http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/";
 
 function parseFolderTitle(folderName: string) {
-  const currentYear = new Date().getFullYear();
   const yMatch = folderName.match(/\b((?:19|20)\d{2})\b/);
-  const year = yMatch ? parseInt(yMatch[1], 10) : currentYear;
+  const year = yMatch ? parseInt(yMatch[1], 10) : undefined;
 
   let title = folderName.replace(/[\(\[]\s*TV[\s\-_]*(?:Mini[\s\-_]*)?Series[^\)\]]*[\)\]]/gi, "");
   title = title.replace(/[\(\[]\s*TV[\s\-_]*(?:Mini[\s\-_]*)?Series.*/gi, "");
@@ -22,13 +22,7 @@ function parseFolderTitle(folderName: string) {
   title = title.replace(/-/g, " ").replace(/\s+/g, " ").trim();
   title = title.replace(/[\(\[\-:,\s]+$/, "").trim();
 
-  let quality = "720p";
-  if (/1080p/i.test(folderName)) quality = "1080p";
-  else if (/2160p|4k/i.test(folderName)) quality = "4K UHD";
-  else if (/540p/i.test(folderName)) quality = "540p";
-  if (/Dual\s*Audio/i.test(folderName)) quality += " Dual Audio";
-  if (/Multi\s*Audio/i.test(folderName)) quality += " Multi Audio";
-
+  const quality = detectQuality(folderName);
   return { title: title || folderName, year, quality };
 }
 
@@ -56,6 +50,7 @@ async function fetchH5aiDirectory(urlStr: string) {
 }
 
 async function searchTMDbTv(cleanTitle: string, year?: number) {
+  if (!TMDB_API_KEY) return null; // Offline indexing remains available.
   try {
     const doQuery = async (q: string, y?: number) => {
       const yearParam = y ? `&first_air_date_year=${y}` : "";
@@ -157,7 +152,7 @@ async function main() {
           backdrop: tmdb?.backdrop || localBackdrop,
           overview: tmdb?.overview,
           rating: tmdb?.rating,
-          modifiedDate: f.date || "2026",
+          modifiedDate: f.date || "Unknown",
         };
       })
     );

@@ -2,6 +2,8 @@
 // http://localhost:3000 development on the user's own PC.
 
 const DHAKAFLIX_FIRST_OCTETS = "172.16.50";
+export const MAX_LISTING_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
 /**
  * The local routes only accept requests sent to localhost / 127.0.0.1 / ::1.
@@ -39,6 +41,82 @@ export function parseDhakaUrl(input: string | null): URL | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Fetch a DhakaFLIX URL without automatically following redirects. Every
+ * destination is validated again, preventing an allowed BDIX URL from
+ * redirecting the local proxy to an arbitrary host.
+ */
+export async function fetchDhakaWithValidatedRedirects(
+  target: URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  let current = target;
+  for (let redirectCount = 0; ; redirectCount += 1) {
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (redirectCount >= MAX_REDIRECTS) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("Too many DhakaFLIX redirects");
+    }
+    let destination: URL | null = null;
+    try {
+      destination = parseDhakaUrl(new URL(location, current).href);
+    } catch {
+      destination = null;
+    }
+    if (!destination) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("DhakaFLIX redirect left the allowed subnet");
+    }
+    await response.body?.cancel().catch(() => undefined);
+    current = destination;
+  }
+}
+
+/** Read a directory response with both declared and actual byte limits. */
+export async function readLimitedListing(response: Response): Promise<string> {
+  const declared = Number(response.headers.get("content-length") || 0);
+  if (Number.isFinite(declared) && declared > MAX_LISTING_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("DhakaFLIX folder listing is too large");
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > MAX_LISTING_BYTES) {
+      throw new Error("DhakaFLIX folder listing is too large");
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_LISTING_BYTES) {
+        await reader.cancel();
+        throw new Error("DhakaFLIX folder listing is too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 const CONTENT_TYPES: Record<string, string> = {

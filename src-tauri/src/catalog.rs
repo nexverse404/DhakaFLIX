@@ -12,6 +12,7 @@ use reqwest::Url;
 use serde_json::{json, Map, Value};
 
 use crate::tmdb::{backdrop_url, poster_url, Tmdb};
+use dhakaflix_core::media::{classify_media, detect_quality, MediaKind};
 
 const ALL_HOME_CATEGORIES: [(&str, &str); 15] = [
     ("movies1080p", "Latest 1080p Releases"),
@@ -87,6 +88,11 @@ struct CategoryData {
 const CATALOG_CACHE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 const DETAIL_CACHE_BUDGET_BYTES: usize = 24 * 1024 * 1024;
 const DETAIL_CACHE_MAX_ENTRIES: usize = 64;
+// Existing catalogs are below 17 MiB per file and 52 MiB across all TV
+// shards. These limits leave headroom without allowing a corrupt gzip/file
+// to allocate without bound.
+const MAX_CATALOG_FILE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CATALOG_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
 struct CacheEntry {
     data: Arc<CategoryData>,
@@ -245,33 +251,39 @@ impl Catalog {
         }
         shards.sort_by_key(|(part, _)| *part);
 
+        // A missing or malformed shard must not silently produce a partial
+        // catalog. Require the complete, contiguous sequence starting at 1.
+        for (index, (part, _)) in shards.iter().enumerate() {
+            if *part != index as u32 + 1 {
+                return (None, 0);
+            }
+        }
+
         let mut base: Option<Map<String, Value>> = None;
         let mut items: Vec<Value> = Vec::new();
         let mut total_bytes = 0usize;
-        let mut loaded_any = false;
         for (_, path) in &shards {
             let Some(raw) = read_catalog_bytes(path) else {
-                continue;
+                return (None, 0);
             };
-            loaded_any = true;
-            total_bytes += raw.len();
+            total_bytes = total_bytes.saturating_add(raw.len());
+            if total_bytes > MAX_CATALOG_TOTAL_BYTES {
+                return (None, 0);
+            }
             let Ok(mut part) = serde_json::from_slice::<Value>(&raw) else {
-                continue;
+                return (None, 0);
             };
             let Some(obj) = part.as_object_mut() else {
-                continue;
+                return (None, 0);
             };
             let part_items = match obj.remove("items") {
                 Some(Value::Array(arr)) => arr,
-                _ => Vec::new(),
+                _ => return (None, 0),
             };
             if base.is_none() {
                 base = Some(obj.clone());
             }
             items.extend(part_items);
-        }
-        if !loaded_any {
-            return (None, 0);
         }
 
         let mut obj = base.unwrap_or_default();
@@ -285,17 +297,9 @@ impl Catalog {
         if !is_valid_category_key(key) {
             return None;
         }
-        if let Some(found) = self.get_or_load(key) {
-            return Some(found);
-        }
-        if key == "tvSeries" || key == "movies1080p" {
-            return None;
-        }
-        if key.contains("Tv") || key.contains("Series") {
-            self.get_or_load("tvSeries")
-        } else {
-            self.get_or_load("movies1080p")
-        }
+        // A missing category must remain missing. Substituting another
+        // category silently mislabels titles and can expose unrelated media.
+        self.get_or_load(key)
     }
 
     pub fn get_home(&self) -> Option<Arc<Value>> {
@@ -303,7 +307,7 @@ impl Catalog {
     }
 
     fn load_home(&self) -> Option<Arc<Value>> {
-        if let Ok(raw) = fs::read(self.dir.join("home.json")) {
+        if let Some(raw) = read_catalog_bytes(&self.dir.join("home.json")) {
             if let Ok(data) = serde_json::from_slice::<Value>(&raw) {
                 let section_count = data
                     .get("sections")
@@ -335,6 +339,10 @@ impl Catalog {
                 "total": total,
                 "items": top,
             }));
+        }
+
+        if sections.is_empty() {
+            return None;
         }
 
         let first_items: Vec<Value> = sections
@@ -722,12 +730,27 @@ impl Catalog {
 }
 
 fn read_catalog_bytes(path: &Path) -> Option<Vec<u8>> {
-    let raw = fs::read(path).ok()?;
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_CATALOG_FILE_BYTES as u64 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    // take() enforces the limit even if the file grows after metadata().
+    file.take(MAX_CATALOG_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() > MAX_CATALOG_FILE_BYTES {
+        return None;
+    }
     if path.extension().and_then(|ext| ext.to_str()) == Some("gz") {
         let mut out = Vec::new();
         flate2::read::GzDecoder::new(&raw[..])
+            .take(MAX_CATALOG_FILE_BYTES as u64 + 1)
             .read_to_end(&mut out)
             .ok()?;
+        if out.len() > MAX_CATALOG_FILE_BYTES {
+            return None;
+        }
         Some(out)
     } else {
         Some(raw)
@@ -853,7 +876,7 @@ fn clean_series_title(value: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn parse_folder_info(folder_name: &str) -> (String, i32, String) {
+fn parse_folder_info(folder_name: &str) -> (String, Option<i32>, String) {
     let chars: Vec<char> = folder_name.chars().collect();
     let mut year_match: Option<(usize, usize, i32)> = None;
     let mut i = 0;
@@ -902,26 +925,13 @@ fn parse_folder_info(folder_name: &str) -> (String, i32, String) {
         title
     };
 
-    let lower = folder_name.to_lowercase();
-    let mut quality = if lower.contains("2160p") || lower.contains("4k") {
-        "4K UHD".to_string()
-    } else if lower.contains("1080p") {
-        "1080p".to_string()
-    } else if lower.contains("480p") {
-        "480p".to_string()
-    } else {
-        "720p".to_string()
-    };
-    if lower.contains("dual audio") && !quality.contains("Dual Audio") {
-        quality.push_str(" Dual Audio");
-    }
-    if lower.contains("imax") && !quality.contains("IMAX") {
-        quality.push_str(" IMAX");
-    }
+    // Resolution and release year are evidence, not defaults. In particular,
+    // DS4K/RM4K are release-group tags and must not become 4K resolution.
+    let quality = detect_quality(folder_name, "", "").label;
 
     (
         title,
-        year_match.map(|(_, _, y)| y).unwrap_or(2026),
+        year_match.map(|(_, _, y)| y),
         quality,
     )
 }
@@ -950,16 +960,18 @@ pub async fn synthesize_movie(id: &str, decoded_url: &str, tmdb: &Tmdb) -> Optio
         .to_string();
     let (parsed_title, parsed_year, parsed_quality) = parse_folder_info(&raw_name);
 
-    let lower = decoded_url.to_lowercase();
-    let is_series = lower.contains("/tv-web-series/")
-        || lower.contains("/tv%20series/")
-        || lower.contains("/korean%20tv")
-        || lower.contains("/anime")
-        || lower.contains("/cartoon")
-        || raw_name.to_lowercase().contains("tv series")
-        || raw_name.to_lowercase().contains("season");
+    let media_kind = classify_media("", decoded_url, &raw_name, false);
+    let is_series = media_kind == MediaKind::Series;
 
-    let tmdb_results = tmdb.search_multi(&parsed_title).await;
+    // Local snapshot lookup is performed by Tmdb::search_multi. With no
+    // configured key it returns local results only and never calls TMDb.
+    let tmdb_results = tmdb
+        .search_multi_for(
+            &parsed_title,
+            parsed_year.map(i64::from),
+            if is_series { Some("tv") } else { Some("movie") },
+        )
+        .await;
     let best = tmdb_results.first();
 
     let title = best
@@ -986,27 +998,28 @@ pub async fn synthesize_movie(id: &str, decoded_url: &str, tmdb: &Tmdb) -> Optio
                 .and_then(Value::as_str)?;
             date.get(..4)?.parse::<i32>().ok()
         })
-        .unwrap_or(parsed_year);
+        .or(parsed_year);
     let poster_path = best.map(|item| as_str(item, "poster_path")).unwrap_or("");
     let poster = if !poster_path.is_empty() {
         poster_url(poster_path)
     } else {
-        format!("{decoded_url}a_AL_.jpg")
+        String::new()
     };
     let backdrop_path = best.map(|item| as_str(item, "backdrop_path")).unwrap_or("");
     let overview = best
         .map(|item| as_str(item, "overview"))
         .unwrap_or("")
         .to_string();
-    let rating = best
-        .and_then(|item| item.get("vote_average").and_then(Value::as_f64))
-        .unwrap_or(0.0);
+    let rating = best.and_then(|item| item.get("vote_average").and_then(Value::as_f64));
 
     let mut obj = Map::new();
     obj.insert("id".to_string(), json!(id));
     obj.insert("title".to_string(), json!(title));
     obj.insert("rawName".to_string(), json!(raw_name));
-    obj.insert("year".to_string(), json!(year));
+    obj.insert(
+        "year".to_string(),
+        year.map(|value| json!(value)).unwrap_or(Value::Null),
+    );
     obj.insert("quality".to_string(), json!(parsed_quality));
     obj.insert("serverUrl".to_string(), json!(decoded_url));
     obj.insert(
@@ -1015,10 +1028,10 @@ pub async fn synthesize_movie(id: &str, decoded_url: &str, tmdb: &Tmdb) -> Optio
     );
     obj.insert(
         "category".to_string(),
-        json!(if is_series {
-            "TV & Web Series"
-        } else {
-            "English Movies - 1080p"
+        json!(match media_kind {
+            MediaKind::Series => "TV & Web Series",
+            MediaKind::Movie => "Movies",
+            MediaKind::Unknown => "Unknown",
         }),
     );
     obj.insert("poster".to_string(), json!(poster));
@@ -1026,8 +1039,13 @@ pub async fn synthesize_movie(id: &str, decoded_url: &str, tmdb: &Tmdb) -> Optio
         obj.insert("backdrop".to_string(), json!(backdrop_url(backdrop_path)));
     }
     obj.insert("overview".to_string(), json!(overview));
-    obj.insert("rating".to_string(), json!(rating));
-    obj.insert("modifiedDate".to_string(), json!("2026"));
+    if let Some(rating) = rating {
+        obj.insert("rating".to_string(), json!(rating));
+    }
+    obj.insert(
+        "modifiedDate".to_string(),
+        json!(year.map(|value| value.to_string()).unwrap_or_else(|| "Unknown".to_string())),
+    );
     Some(Value::Object(obj))
 }
 
@@ -1039,8 +1057,14 @@ mod tests {
     fn parses_folder_title_year_and_quality() {
         let (title, year, quality) = parse_folder_info("Inception (2010) 1080p Dual Audio");
         assert_eq!(title, "Inception");
-        assert_eq!(year, 2010);
+        assert_eq!(year, Some(2010));
         assert_eq!(quality, "1080p Dual Audio");
+
+        let (_, unknown_year, unknown_quality) = parse_folder_info("Movie.DS4K.mkv");
+        assert_eq!(unknown_year, None);
+        assert_eq!(unknown_quality, "Unknown");
+        let (_, _, ds4k_quality) = parse_folder_info("Movie.720p.DS4K.mkv");
+        assert_eq!(ds4k_quality, "720p");
     }
 
     #[test]

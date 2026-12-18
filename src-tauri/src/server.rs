@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{OriginalUri, Query, State};
@@ -12,6 +13,7 @@ use axum::Router;
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio_util::io::ReaderStream;
 
 use crate::catalog::{
     is_valid_category_key, section_defaults, synthesize_movie, Catalog, LookupResult,
@@ -35,18 +37,38 @@ pub struct AppState {
 pub fn build_router(web_dir: PathBuf) -> (Router, AppState) {
     let client = reqwest::Client::builder()
         .user_agent("DhakaFLIX/1.0")
-        .connect_timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
+        // Do not forward a configured TMDb credential to a redirect target.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .expect("valid DhakaFLIX metadata HTTP client");
     let proxy_client = reqwest::Client::builder()
         .user_agent("DhakaFLIX/1.0")
-        .connect_timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(15))
+        // No client-wide total timeout: reqwest includes the response body in
+        // that deadline, which would terminate otherwise healthy long videos.
+        // local_list/local_stream bound their connection/header waits instead.
         .redirect(dhaka_redirect_policy())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .expect("valid DhakaFLIX proxy HTTP client");
+    let metadata_path = std::env::var_os("DHAKAFLIX_METADATA_PATH")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let bundled = web_dir.join("metadata/local.json");
+            if bundled.is_file() {
+                Some(bundled)
+            } else {
+                web_dir
+                    .parent()
+                    .map(|parent| parent.join("data/metadata/local.json"))
+                    .filter(|path| path.is_file())
+                    .or(Some(web_dir.join("metadata/local.json")))
+            }
+        });
     let state = AppState {
         catalog: Arc::new(Catalog::new(&web_dir)),
-        tmdb: Arc::new(Tmdb::new(client.clone())),
+        tmdb: Arc::new(Tmdb::with_metadata_path(client.clone(), metadata_path)),
         client,
         proxy_client,
         web_dir: Arc::new(web_dir),
@@ -154,16 +176,26 @@ fn catalog_response(state: &AppState, category_key: &str, page: usize, limit: us
     let start_index = (page - 1).saturating_mul(limit);
 
     if category_key == "home" {
-        if let Some(home) = state.catalog.get_home() {
-            return json_response(StatusCode::OK, home.as_ref(), Some(API_CACHE));
-        }
+        return match state.catalog.get_home() {
+            Some(home) => json_response(StatusCode::OK, home.as_ref(), Some(API_CACHE)),
+            None => json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"error": "Catalog category not found", "items": []}),
+                None,
+            ),
+        };
     }
 
+    let Some(catalog) = state.catalog.get_category(category_key) else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({"error": "Catalog category not found", "items": []}),
+            None,
+        );
+    };
     let (default_label, default_server) = section_defaults(category_key);
-    let fallback = state.catalog.get_category(category_key);
-    let all_items: &[Value] = fallback
-        .as_deref()
-        .and_then(|catalog| catalog.get("items"))
+    let all_items: &[Value] = catalog
+        .get("items")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
@@ -174,21 +206,16 @@ fn catalog_response(state: &AppState, category_key: &str, page: usize, limit: us
         .take(limit)
         .cloned()
         .collect();
-    let has_more = start_index + limit < total;
+    let has_more = start_index.saturating_add(limit) < total;
 
-    let category_label = fallback
-        .as_ref()
-        .map(|catalog| {
-            catalog
-                .get("category")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-        })
+    let category_label = catalog
+        .get("category")
+        .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .unwrap_or(default_label);
-    let server_label = fallback
-        .as_ref()
-        .map(|catalog| catalog.get("server").and_then(Value::as_str).unwrap_or(""))
+    let server_label = catalog
+        .get("server")
+        .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .unwrap_or(default_server);
 
@@ -325,15 +352,24 @@ async fn trailer_handler(
 }
 
 async fn media_response(state: AppState, path: &str, media_type: Option<&str>) -> Response {
-    match state.tmdb.list(path, media_type).await {
-        Ok(results) => json_response(
+    match state.tmdb.list_with_source(path, media_type).await {
+        Ok((results, source)) => json_response(
             StatusCode::OK,
-            &json!({"results": results}),
+            &json!({
+                "results": results,
+                "source": source,
+                "isLive": source == "tmdb-live",
+                "notice": if source == "local-snapshot" {
+                    "Local metadata snapshot only; this is not a live TMDb list."
+                } else {
+                    ""
+                },
+            }),
             Some(MEDIA_CACHE),
         ),
         Err(error) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"error": error, "results": []}),
+            &json!({"error": error, "results": [], "source": "unavailable"}),
             None,
         ),
     }
@@ -353,6 +389,54 @@ async fn trending_media(State(state): State<AppState>) -> Response {
 
 async fn upcoming_media(State(state): State<AppState>) -> Response {
     media_response(state, "/movie/upcoming", Some("movie")).await
+}
+
+async fn streamed_file_response(
+    path: &Path,
+    status: StatusCode,
+    mime: &str,
+    cache: &str,
+    is_head: bool,
+    served_gzip: bool,
+) -> Response {
+    let Ok(metadata) = tokio::fs::metadata(path).await else {
+        return text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read file",
+            None,
+        );
+    };
+    let body = if is_head {
+        Body::empty()
+    } else {
+        match tokio::fs::File::open(path).await {
+            Ok(file) => Body::from_stream(ReaderStream::new(file)),
+            Err(_) => {
+                return text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not read file",
+                    None,
+                );
+            }
+        }
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Ok(value) = HeaderValue::from_str(mime) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(cache) {
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    if let Ok(value) = HeaderValue::from(metadata.len()) {
+        response.headers_mut().insert(header::CONTENT_LENGTH, value);
+    }
+    if served_gzip {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    response
 }
 
 async fn static_handler(
@@ -401,31 +485,20 @@ async fn static_handler(
 
     let Some(path) = found else {
         let not_found = web_dir.join("404.html");
-        let status = StatusCode::NOT_FOUND;
-        if let Ok(bytes) = tokio::fs::read(not_found).await {
-            let body = if is_head {
-                Body::empty()
-            } else {
-                Body::from(bytes)
-            };
-            let mut response = Response::new(body);
-            *response.status_mut() = status;
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            );
-            return response;
+        if not_found.is_file() {
+            return streamed_file_response(
+                &not_found,
+                StatusCode::NOT_FOUND,
+                "text/html; charset=utf-8",
+                "no-store",
+                is_head,
+                false,
+            )
+            .await;
         }
-        return text_response(status, "Not found", None);
+        return text_response(StatusCode::NOT_FOUND, "Not found", None);
     };
 
-    let Ok(bytes) = tokio::fs::read(&path).await else {
-        return text_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read file",
-            None,
-        );
-    };
     let mime = if served_gzip {
         "application/json"
     } else {
@@ -441,25 +514,7 @@ async fn static_handler(
         "public, max-age=3600"
     };
 
-    let body = if is_head {
-        Body::empty()
-    } else {
-        Body::from(bytes)
-    };
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::OK;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    if let Ok(value) = HeaderValue::from_str(cache) {
-        response.headers_mut().insert(header::CACHE_CONTROL, value);
-    }
-    if served_gzip {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    }
-    response
+    streamed_file_response(&path, StatusCode::OK, mime, cache, is_head, served_gzip).await
 }
 
 fn mime_for_path(path: &Path) -> &'static str {

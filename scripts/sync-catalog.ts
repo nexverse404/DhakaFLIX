@@ -16,10 +16,11 @@ import * as fs from "fs";
 import * as path from "path";
 import { execSync } from "child_process";
 import { catalogFileExists, readCategoryCatalog, writeCategoryCatalog } from "./catalog-io";
+import { detectQuality } from "../lib/media-classification";
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
-const TMDB_API_KEY = process.env.TMDB_API_KEY || "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || "";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
 const VIDEO_EXTENSIONS = /\.(mkv|mp4|avi|mov|wmv|m4v|webm)$/i;
@@ -176,9 +177,8 @@ async function fetchH5aiDirectory(urlStr: string): Promise<H5aiItem[]> {
 // ── Title Parser ─────────────────────────────────────────────────────────────
 
 function parseFolderTitle(folderName: string) {
-  const currentYear = new Date().getFullYear();
   const yearMatch = folderName.match(/\(((?:19|20)\d{2})\)/) || folderName.match(/\b((?:19|20)\d{2})\b/);
-  const year = yearMatch ? parseInt(yearMatch[1], 10) : currentYear;
+  const year = yearMatch ? parseInt(yearMatch[1], 10) : undefined;
 
   let title = folderName;
   if (yearMatch && yearMatch.index !== undefined) {
@@ -191,14 +191,7 @@ function parseFolderTitle(folderName: string) {
   title = title.replace(/-(Part|Episode|The|Volume)/i, ": $1");
   title = title.replace(/-/g, " ").replace(/\s+/g, " ").trim();
 
-  let quality = "720p";
-  if (/1080p/i.test(folderName)) quality = "1080p";
-  else if (/2160p|4k/i.test(folderName)) quality = "4K UHD";
-  if (/Dual\s*Audio/i.test(folderName)) quality += " Dual Audio";
-  if (/Multi\s*Audio/i.test(folderName)) quality += " Multi Audio";
-  if (/IMAX/i.test(folderName)) quality += " IMAX";
-  if (/3D/i.test(folderName)) quality = "3D Half-SBS";
-
+  const quality = detectQuality(folderName);
   return { title: title || folderName, year, quality };
 }
 
@@ -241,6 +234,7 @@ interface TMDbResult {
 }
 
 async function enrichWithTMDb(title: string, year?: number, isTv = false): Promise<TMDbResult> {
+  if (!TMDB_API_KEY) return {}; // Keep the local snapshot; do not call TMDb.
   const cleanQ = title
     .replace(/[\(\[]?TV\s+(?:Mini\s+)?Series[^\)\]]*[\)\]]?/i, "")
     .replace(/\b(1080p|720p|2160p|4k)\b/gi, "")
@@ -491,7 +485,7 @@ async function syncCatalog(autoPush = false) {
         backdrop: tmdb.backdrop,
         overview: tmdb.overview,
         rating: tmdb.rating,
-        modifiedDate: folder.date || "2026",
+        modifiedDate: folder.date || "Unknown",
         videoUrl: videoInfo?.videoUrl,
         videoFileName: videoInfo?.fileName,
         videoFileSize: videoInfo?.fileSize,
@@ -565,7 +559,7 @@ async function syncCatalog(autoPush = false) {
             backdrop: tmdb.backdrop,
             overview: tmdb.overview,
             rating: tmdb.rating,
-            modifiedDate: f.date || "2026",
+            modifiedDate: f.date || "Unknown",
             seasons,
             totalSeasons: seasons.length,
             totalEpisodes: seasons.reduce((acc: number, s: any) => acc + s.episodes.length, 0),

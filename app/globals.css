@@ -36,6 +36,9 @@
 }
 
 :root {
+  /* System fonts keep production builds independent of Google Fonts. */
+  --font-inter: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --background: #0d0d0e;
   --foreground: #e5e5e5;
   --card: #151516;

@@ -9,37 +9,57 @@ const CACHE_HEADERS = {
   "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=600",
 };
 
-// Catalog data comes only from the static JSON snapshots in public/catalog.
-// This route never contacts the DhakaFLIX servers. Stream and episode
-// discovery runs in the client browser (see lib/dhakaflix-client.ts).
+function positiveInteger(value: string | null, fallback: number, maximum: number): number {
+  if (!value) return fallback;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, maximum);
+}
+
+// Catalog data comes only from static JSON snapshots. This route never
+// contacts DhakaFLIX servers or substitutes a different category on a miss.
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const rawCategory = searchParams.get("category") || "movies1080p";
-  // Only safe category keys can reach the catalog file reader.
-  const categoryKey = /^[a-zA-Z0-9_-]{1,64}$/.test(rawCategory) ? rawCategory : "movies1080p";
-  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
-  const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "24", 10) || 24, 1), 100);
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(rawCategory)) {
+    return NextResponse.json({ error: "Invalid category", items: [] }, { status: 400 });
+  }
+  const categoryKey = rawCategory;
+  const page = positiveInteger(searchParams.get("page"), 1, 1_000_000);
+  const limit = positiveInteger(searchParams.get("limit"), 24, 100);
   const startIndex = (page - 1) * limit;
+  const safeStart = Number.isSafeInteger(startIndex) ? startIndex : Number.MAX_SAFE_INTEGER;
 
-  // Dedicated Curated Home Payload: 1-Request Instant Multi-Section Catalog
   if (categoryKey === "home") {
     const homeData = await getHomeCatalog();
-    if (homeData) {
-      return NextResponse.json(homeData, { headers: CACHE_HEADERS });
+    if (!homeData) {
+      return NextResponse.json(
+        { error: "Catalog category not found", items: [] },
+        { status: 404 }
+      );
     }
+    return NextResponse.json(homeData, { headers: CACHE_HEADERS });
   }
 
-  const sec = DHAKA_SECTIONS[categoryKey] || DHAKA_SECTIONS.movies1080p;
   const fallback = await getCategoryCatalog(categoryKey);
-  const allItems: any[] = fallback?.items || [];
+  if (!fallback) {
+    return NextResponse.json(
+      { error: "Catalog category not found", items: [] },
+      { status: 404 }
+    );
+  }
+  const section = DHAKA_SECTIONS[categoryKey];
+  const allItems: CatalogMovie[] = Array.isArray(fallback.items) ? fallback.items : [];
   const total = allItems.length;
-  const paginated = allItems.slice(startIndex, startIndex + limit);
-  const hasMore = startIndex + limit < total;
+  const paginated = safeStart === Number.MAX_SAFE_INTEGER
+    ? []
+    : allItems.slice(safeStart, safeStart + limit);
+  const hasMore = safeStart !== Number.MAX_SAFE_INTEGER && safeStart + limit < total;
 
   return NextResponse.json(
     {
-      category: fallback?.category || sec.label,
-      server: fallback?.server || sec.server,
+      category: fallback.category || section?.label || "Unknown",
+      server: fallback.server || section?.server || "Unknown",
       page,
       limit,
       total,

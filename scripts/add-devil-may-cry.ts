@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { catalogFileExists, readCategoryCatalog, writeCategoryCatalog } from "./catalog-io";
 
-const TMDB_API_KEY = "ef87cc03f2c3ac00e1a1f5d3c1df20bf";
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || "";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
 const VIDEO_EXTENSIONS = /\.(mkv|mp4|avi|mov|wmv|m4v|webm)$/i;
@@ -212,6 +212,9 @@ function normUrl(u?: string) {
 }
 
 async function main() {
+  if (!TMDB_API_KEY) {
+    throw new Error("Remote enrichment is disabled. Set TMDB_API_KEY explicitly or use the local Rust metadata importer; no catalog files were changed.");
+  }
   const indexedCartoonItems: any[] = [];
   for (const target of TARGETS) {
     const item = await indexSeries(target);

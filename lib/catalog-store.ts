@@ -1,7 +1,18 @@
 import fs from "fs";
 import path from "path";
 import { parseFolderTitle } from "./dhakaflix";
-import { searchTMDb, getPosterUrl, getBackdropUrl } from "./tmdb";
+import { classifyMedia } from "./media-classification";
+import { searchLocalMetadata, getPosterUrl, getBackdropUrl } from "./tmdb";
+
+function isSeriesItem(item: any): boolean {
+  return classifyMedia({
+    category: item.category,
+    serverUrl: item.serverUrl,
+    rawName: item.rawName || item.videoFileName,
+    title: item.title,
+    hasSnapshotSeasons: Array.isArray(item.seasons) && item.seasons.length > 0,
+  }) === "series";
+}
 
 const CATEGORY_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -9,6 +20,37 @@ const categoryCache = new Map<string, { data: any; loadedAt: number }>();
 const categoryInFlight = new Map<string, Promise<any | null>>();
 const homeInFlight = { current: null as Promise<any | null> | null };
 const CACHE_TTL = 30 * 60 * 1000; // 30 minutes
+const MAX_CATALOG_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_CATALOG_TOTAL_BYTES = 128 * 1024 * 1024;
+const CATALOG_READ_CHUNK_BYTES = 64 * 1024;
+
+async function readJsonSnapshot(
+  filePath: string
+): Promise<{ data: any; bytes: number } | null> {
+  const handle = await fs.promises.open(filePath, "r").catch(() => null);
+  if (!handle) return null;
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    // Read one byte beyond the limit so growth during the read is detected.
+    while (total <= MAX_CATALOG_FILE_BYTES) {
+      const chunk = Buffer.allocUnsafe(
+        Math.min(CATALOG_READ_CHUNK_BYTES, MAX_CATALOG_FILE_BYTES + 1 - total)
+      );
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      chunks.push(chunk.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    if (total > MAX_CATALOG_FILE_BYTES) return null;
+    const raw = Buffer.concat(chunks, total);
+    return { data: JSON.parse(raw.toString("utf8")), bytes: total };
+  } catch {
+    return null;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
 
 function getCatalogDir(): string {
   const publicPath = path.join(process.cwd(), "public", "catalog");
@@ -105,11 +147,8 @@ export async function searchModularCatalog(query: string, maxResults = 36): Prom
 async function readCategoryFile(dir: string, categoryKey: string): Promise<any | null> {
   if (!CATEGORY_KEY_PATTERN.test(categoryKey)) return null;
   const singlePath = path.join(dir, `${categoryKey}.json`);
-  try {
-    return JSON.parse(await fs.promises.readFile(singlePath, "utf-8"));
-  } catch {
-    // Try sharded files below.
-  }
+  const single = await readJsonSnapshot(singlePath);
+  if (single) return single.data;
 
   let entries: string[];
   try {
@@ -129,16 +168,23 @@ async function readCategoryFile(dir: string, categoryKey: string): Promise<any |
     .sort((a, b) => a.partNumber - b.partNumber);
 
   if (shards.length === 0) return null;
+  // Never silently combine a partial or duplicate shard sequence.
+  for (let index = 0; index < shards.length; index += 1) {
+    if (shards[index].partNumber !== index + 1) return null;
+  }
 
   let base: any = null;
   const items: any[] = [];
+  let totalBytes = 0;
   for (const shard of shards) {
-    const raw = await fs.promises.readFile(path.join(dir, shard.name), "utf-8");
-    const part = JSON.parse(raw);
+    const snapshot = await readJsonSnapshot(path.join(dir, shard.name));
+    if (!snapshot) return null;
+    totalBytes += snapshot.bytes;
+    if (totalBytes > MAX_CATALOG_TOTAL_BYTES) return null;
+    const part = snapshot.data;
+    if (!part || typeof part !== "object" || !Array.isArray(part.items)) return null;
     if (!base) base = part;
-    if (Array.isArray(part.items)) {
-      for (const item of part.items) items.push(item);
-    }
+    for (const item of part.items) items.push(item);
   }
 
   return { ...base, items, total: items.length };
@@ -174,19 +220,12 @@ async function loadCategoryCatalog(categoryKey: string): Promise<any | null> {
       return data;
     }
   } catch {
-    // Fall through to the category fallbacks below.
+    // A malformed or missing category is reported to its caller below.
   }
 
-  // Base catalogs have nowhere else to fall back to (prevents infinite recursion).
-  if (categoryKey === "tvSeries" || categoryKey === "movies1080p") {
-    return null;
-  }
-  // If specific TV/Series category is not found, fallback to tvSeries
-  if (categoryKey.includes("Tv") || categoryKey.includes("Series")) {
-    return getCategoryCatalog("tvSeries");
-  }
-  // Fallback to movies1080p
-  return getCategoryCatalog("movies1080p");
+  // Never substitute a different category: doing so mislabels WWE, TV
+  // snapshots, and unknown categories as unrelated movies or series.
+  return null;
 }
 
 /**
@@ -231,15 +270,11 @@ export async function getHomeCatalog(): Promise<any | null> {
 
 async function loadHomeCatalog(): Promise<any | null> {
   const filePath = path.join(getCatalogDir(), "home.json");
-  try {
-    const raw = await fs.promises.readFile(filePath, "utf-8");
-    const data = JSON.parse(raw);
-    if (data?.sections && data.sections.length >= 10) {
-      categoryCache.set("home", { data, loadedAt: Date.now() });
-      return data;
-    }
-  } catch {
-    // Proceed to dynamic category synthesis
+  const snapshot = await readJsonSnapshot(filePath);
+  const data = snapshot?.data;
+  if (data?.sections && data.sections.length >= 10) {
+    categoryCache.set("home", { data, loadedAt: Date.now() });
+    return data;
   }
 
   // Synthesize dynamically from modular category files if home.json is missing or partial
@@ -255,6 +290,10 @@ async function loadHomeCatalog(): Promise<any | null> {
       });
     }
   }
+
+  // An empty fallback is not a successful home catalog. Let the route/UI
+  // report that no local snapshot is available instead of caching a fake home.
+  if (sections.length === 0) return null;
 
   const firstItems = sections[0]?.items || [];
   const candidateSpotlight = firstItems.filter((i: any) => i.backdrop);
@@ -321,7 +360,7 @@ export async function findTvSeriesItem(url?: string, title?: string): Promise<an
       for (const item of items) {
         if (item.title) {
           const itemClean = cleanT(item.title);
-          if (itemClean === normTitle) return item;
+          if (itemClean === normTitle && isSeriesItem(item)) return item;
         }
       }
     }
@@ -332,7 +371,7 @@ export async function findTvSeriesItem(url?: string, title?: string): Promise<an
         for (const item of items) {
           if (item.title) {
             const itemClean = cleanT(item.title);
-            if (itemClean.includes(normTitle) || normTitle.includes(itemClean)) return item;
+            if ((itemClean.includes(normTitle) || normTitle.includes(itemClean)) && isSeriesItem(item)) return item;
           }
         }
       }
@@ -349,10 +388,12 @@ export async function findCatalogStreamItem(url?: string, title?: string): Promi
   if (!url && !title) return null;
 
   // 1. Check TV Series if url or title looks like a series
-  const isSeries = Boolean(
-    (url && /\/TV-WEB-Series\/|\/TV%20Series\/|\/TV Series\/|\/Anime|\/Cartoon|Season/i.test(url)) ||
-    (title && /[\(\[]?(?:TV\s+(?:Mini\s+)?Series|Season|\bS\d+\b)[^\)\]]*[\)\]]?/i.test(title))
-  );
+  const isSeries = classifyMedia({
+    serverUrl: url,
+    title,
+    rawName: title,
+    hasSnapshotSeasons: false,
+  }) === "series";
 
   if (isSeries) {
     const tvItem = await findTvSeriesItem(url, title);
@@ -489,32 +530,39 @@ export async function findCatalogMovieById(id: string): Promise<any | null> {
       else if (decodedUrl.includes("172.16.50.7")) sourceServer = "Server 7";
       else if (decodedUrl.includes("172.16.50.8")) sourceServer = "Server 8";
 
-      const isSeries = Boolean(
-        decodedUrl.includes("/TV-WEB-Series/") ||
-        decodedUrl.includes("/TV%20Series/") ||
-        decodedUrl.includes("/KOREAN%20TV") ||
-        decodedUrl.includes("/Anime") ||
-        decodedUrl.includes("/Cartoon") ||
-        /tv\s+series|season/i.test(rawName)
-      );
+      const isSeries = classifyMedia({
+        serverUrl: decodedUrl,
+        rawName,
+        title,
+        hasSnapshotSeasons: false,
+      }) === "series";
 
-      const tmdbResults = await searchTMDb(title);
-      const best = tmdbResults?.[0];
+      // Direct URLs are resolved entirely from the local optional snapshot;
+      // this path never needs a TMDb key or a remote search request.
+      const localMatches = await searchLocalMetadata(
+        title,
+        year,
+        isSeries ? "tv" : "movie"
+      );
+      const best = localMatches[0];
+      const localYear = best?.release_date || best?.first_air_date
+        ? Number.parseInt((best.release_date || best.first_air_date || "").slice(0, 4), 10)
+        : undefined;
 
       return {
         id: decodedId,
         title: best?.title || best?.name || title,
         rawName,
-        year: year || (best?.release_date ? parseInt(best.release_date.slice(0, 4), 10) : 2026),
-        quality: quality || "1080p",
+        year: year ?? localYear,
+        quality: quality || "Unknown",
         serverUrl: decodedUrl,
         sourceServer,
         category: isSeries ? "TV & Web Series" : "English Movies - 1080p",
-        poster: best?.poster_path ? getPosterUrl(best.poster_path) : `${decodedUrl}a_AL_.jpg`,
+        poster: best?.poster_path ? getPosterUrl(best.poster_path) : "",
         backdrop: best?.backdrop_path ? getBackdropUrl(best.backdrop_path) : undefined,
         overview: best?.overview || "",
-        rating: best?.vote_average || 0,
-        modifiedDate: "2026",
+        rating: best?.vote_average,
+        modifiedDate: (year || localYear)?.toString() || "Unknown",
       };
     } catch {}
   }

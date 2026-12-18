@@ -190,6 +190,9 @@ export function VideoPlayerModal({ source, onClose }: VideoPlayerModalProps) {
           {source.src && !isMixedContent ? (
             <MoviPlayer
               key={attempt}
+              // The wrapper writes props in JSX order. Set the cap before src;
+              // the postinstall patch also applies it during source construction.
+              buffersize={64}
               src={source.src}
               poster={source.poster || undefined}
               title={source.title}

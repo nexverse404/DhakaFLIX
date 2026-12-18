@@ -1,5 +1,10 @@
 import type { NextRequest } from "next/server";
-import { isLocalRequestHost, parseDhakaUrl } from "@/lib/local-proxy";
+import {
+  fetchDhakaWithValidatedRedirects,
+  isLocalRequestHost,
+  parseDhakaUrl,
+  readLimitedListing,
+} from "@/lib/local-proxy";
 
 export const dynamic = "force-dynamic";
 
@@ -19,9 +24,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const response = await fetch(target.href, {
+    const response = await fetchDhakaWithValidatedRedirects(target, {
       cache: "no-store",
-      redirect: "follow",
       signal: AbortSignal.timeout(15000),
       headers: { Accept: "text/html,application/xhtml+xml,*/*" },
     });
@@ -30,7 +34,7 @@ export async function GET(request: NextRequest) {
       return new Response("DhakaFLIX folder request failed", { status: response.status });
     }
 
-    return new Response(await response.text(), {
+    return new Response(await readLimitedListing(response), {
       status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",

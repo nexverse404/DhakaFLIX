@@ -416,8 +416,18 @@ export default function Home() {
                     <span>Try Again</span>
                   </button>
                 </div>
+              ) : homeSections.length === 0 && homeSpotlight.length === 0 ? (
+                <div className="p-16 text-center text-sm text-neutral-400 bg-[#131315] rounded-2xl border border-white/5 space-y-3">
+                  <p>No local catalog snapshots are available on this device.</p>
+                  <button
+                    onClick={() => setReloadKey((k) => k + 1)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#e50914] text-white text-xs font-bold hover:bg-red-700 transition"
+                  >
+                    <span>Try Again</span>
+                  </button>
+                </div>
               ) : (
-                /* Curated Horizontal Media Rails for all Categories */
+                /* Curated Horizontal Media Rails for available Categories */
                 <div className="space-y-6 sm:space-y-8">
                   {homeSections.map((section) => (
                     <HomeMediaRail
