@@ -75,14 +75,13 @@ jobs:
           release_status=$?
           status=$((debug_status != 0 ? debug_status : release_status))
           if [ "$status" -ne 0 ]; then
-            diagnostics=$(grep -E -A4 'error|failed|panicked|warning:' /tmp/desktop-clippy.log | head -10)
-            if [ -z "$diagnostics" ]; then diagnostics=$(tail -10 /tmp/desktop-clippy.log); fi
-            printf '%s\n' "$diagnostics" | while IFS= read -r line; do
-              line=${line//%/%25}
-              line=${line//$'\r'/%0D}
-              line=${line//$'\n'/%0A}
-              echo "::error::Desktop Clippy diagnostic: $line"
-            done
+            # Keep the complete tail together: matching "error" also matches
+            # downloaded crate names such as serde_path_to_error.
+            diagnostics=$(tail -80 /tmp/desktop-clippy.log)
+            diagnostics=${diagnostics//%/%25}
+            diagnostics=${diagnostics//$'\r'/}
+            diagnostics=${diagnostics//$'\n'/%0A}
+            echo "::error::Desktop Clippy diagnostic:%0A${diagnostics}"
           fi
           cat /tmp/desktop-clippy.log
           exit "$status"
