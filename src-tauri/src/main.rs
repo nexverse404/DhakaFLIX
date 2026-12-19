@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(not(debug_assertions), test))]
 mod catalog;
+#[cfg(any(not(debug_assertions), test))]
 mod proxy;
+#[cfg(any(not(debug_assertions), test))]
 mod server;
+#[cfg(any(not(debug_assertions), test))]
 mod tmdb;
 
 #[cfg(not(debug_assertions))]

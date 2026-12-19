@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(dead_code))]
+
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};

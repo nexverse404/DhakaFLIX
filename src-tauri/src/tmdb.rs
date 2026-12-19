@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(dead_code))]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
