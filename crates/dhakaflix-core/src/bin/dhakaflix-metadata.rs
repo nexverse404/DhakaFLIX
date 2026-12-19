@@ -23,7 +23,11 @@ fn argument(args: &[String], name: &str) -> Option<PathBuf> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.is_empty() || args.iter().any(|argument| argument == "--help" || argument == "-h") {
+    if args.is_empty()
+        || args
+            .iter()
+            .any(|argument| argument == "--help" || argument == "-h")
+    {
         usage();
         return Ok(());
     }

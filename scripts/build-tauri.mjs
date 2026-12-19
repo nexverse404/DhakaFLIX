@@ -20,34 +20,54 @@ import { gzipSync } from "node:zlib";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
 
-const apiDir = path.join(root, "app", "api");
 const cacheDir = path.join(root, "node_modules", ".cache");
-const apiBackup = path.join(cacheDir, "dhakaflix-tauri-api-backup");
+const buildExclusions = [
+  {
+    dir: path.join(root, "app", "api"),
+    backup: path.join(cacheDir, "dhakaflix-tauri-api-backup"),
+  },
+  {
+    dir: path.join(root, "pages", "api"),
+    backup: path.join(cacheDir, "dhakaflix-tauri-pages-api-backup"),
+  },
+  {
+    // Node tests import the runtime routes above. They are not part of the
+    // desktop bundle and must not be type-checked while those routes are hidden.
+    dir: path.join(root, "tests"),
+    backup: path.join(cacheDir, "dhakaflix-tauri-tests-backup"),
+  },
+];
 
-// Restore the API routes if a previous build was stopped at the wrong moment.
-if (existsSync(apiBackup) && !existsSync(apiDir)) {
-  mkdirSync(path.dirname(apiDir), { recursive: true });
-  renameSync(apiBackup, apiDir);
+// Restore excluded source directories if a previous build stopped mid-export.
+for (const { dir, backup } of buildExclusions) {
+  if (existsSync(backup) && !existsSync(dir)) {
+    mkdirSync(path.dirname(dir), { recursive: true });
+    renameSync(backup, dir);
+  }
 }
 
 // Static export (output: "export") does not allow the runtime API routes.
-// The web/Vercel build keeps them in app/api; the desktop app uses Rust routes.
-function hideApiRoutes() {
-  if (!existsSync(apiDir)) return;
-  rmSync(apiBackup, { recursive: true, force: true });
+// The web/Vercel build keeps them; the desktop app uses Rust routes instead.
+function hideBuildExclusions() {
   mkdirSync(cacheDir, { recursive: true });
-  renameSync(apiDir, apiBackup);
+  for (const { dir, backup } of buildExclusions) {
+    if (!existsSync(dir)) continue;
+    rmSync(backup, { recursive: true, force: true });
+    renameSync(dir, backup);
+  }
 }
 
-function restoreApiRoutes() {
-  rmSync(apiDir, { recursive: true, force: true });
-  if (existsSync(apiBackup)) {
-    renameSync(apiBackup, apiDir);
+function restoreBuildExclusions() {
+  for (const { dir, backup } of buildExclusions) {
+    if (!existsSync(backup)) continue;
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(path.dirname(dir), { recursive: true });
+    renameSync(backup, dir);
   }
 }
 
 console.log("Building static Next.js frontend for the desktop app...");
-hideApiRoutes();
+hideBuildExclusions();
 
 let build;
 try {
@@ -57,7 +77,7 @@ try {
     env: { ...process.env, BUILD_TARGET: "tauri" },
   });
 } finally {
-  restoreApiRoutes();
+  restoreBuildExclusions();
 }
 
 if (build.error) {

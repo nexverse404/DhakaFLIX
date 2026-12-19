@@ -26,8 +26,11 @@ jobs:
         shell: bash
         run: |
           set +e
-          CARGO_TERM_COLOR=never cargo clippy --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
-          status=$?
+          CARGO_TERM_COLOR=never cargo clippy --locked --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/core-clippy.log 2>&1
+          debug_status=$?
+          CARGO_TERM_COLOR=never cargo clippy --locked --release --manifest-path crates/dhakaflix-core/Cargo.toml --all-targets --message-format short -- -D warnings >> /tmp/core-clippy.log 2>&1
+          release_status=$?
+          status=$((debug_status != 0 ? debug_status : release_status))
           if [ "$status" -ne 0 ]; then
             diagnostics=$(grep -E -A4 'error|failed|panicked|warning:' /tmp/core-clippy.log | head -10)
             if [ -z "$diagnostics" ]; then diagnostics=$(tail -10 /tmp/core-clippy.log); fi
@@ -42,7 +45,7 @@ jobs:
           exit "$status"
 
       - name: Run tests
-        run: cargo test --manifest-path crates/dhakaflix-core/Cargo.toml
+        run: cargo test --locked --manifest-path crates/dhakaflix-core/Cargo.toml
 
   desktop:
     name: Desktop shell
@@ -67,7 +70,10 @@ jobs:
         run: |
           set +e
           CARGO_TERM_COLOR=never cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
-          status=$?
+          debug_status=$?
+          CARGO_TERM_COLOR=never cargo clippy --locked --release --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings >> /tmp/desktop-clippy.log 2>&1
+          release_status=$?
+          status=$((debug_status != 0 ? debug_status : release_status))
           if [ "$status" -ne 0 ]; then
             diagnostics=$(grep -E -A4 'error|failed|panicked|warning:' /tmp/desktop-clippy.log | head -10)
             if [ -z "$diagnostics" ]; then diagnostics=$(tail -10 /tmp/desktop-clippy.log); fi

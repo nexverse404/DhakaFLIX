@@ -4,6 +4,71 @@
 const DHAKAFLIX_FIRST_OCTETS = "172.16.50";
 export const MAX_LISTING_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+const STREAM_FORWARDED_HEADERS = [
+  "content-type",
+  "content-length",
+  "content-range",
+  "accept-ranges",
+  "last-modified",
+  "etag",
+];
+
+export function localStreamFileName(pathname: string): string {
+  const last = pathname.split("/").pop() || "";
+  try {
+    return decodeURIComponent(last) || "video";
+  } catch {
+    return last || "video";
+  }
+}
+
+/** Build downstream headers without ever trusting the local path segment. */
+export function createLocalStreamHeaders(
+  upstream: Response,
+  target: URL,
+  requestRange: string | null,
+  download = false
+): Headers {
+  const headers = new Headers();
+  for (const name of STREAM_FORWARDED_HEADERS) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  const fileName = localStreamFileName(target.pathname);
+  if (!headers.has("content-type")) {
+    const guessed = guessVideoContentType(fileName);
+    if (guessed) headers.set("Content-Type", guessed);
+  }
+  // A 200 response to a Range request proves this response is full/linear,
+  // even if an earlier HEAD advertised byte ranges. Do not let Movi attempt
+  // random-access seeks against it; its linear mode handles this case.
+  if (!shouldForwardAcceptRanges(requestRange, upstream.status)) {
+    headers.delete("accept-ranges");
+  }
+  // Content-Range describes only partial and unsatisfiable responses. Never
+  // forward a stale upstream value on a full response or an unrelated error.
+  if (upstream.status !== 206 && upstream.status !== 416) {
+    headers.delete("content-range");
+  }
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  if (download) {
+    const safeName = fileName.replace(/["\r\n]/g, "");
+    headers.set(
+      "Content-Disposition",
+      `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+    );
+  }
+  return headers;
+}
+
+/** A full 200 response to a Range request must not advertise random access. */
+export function shouldForwardAcceptRanges(
+  requestRange: string | null,
+  upstreamStatus: number
+): boolean {
+  return !requestRange || upstreamStatus === 206 || upstreamStatus === 416;
+}
 
 /**
  * The local routes only accept requests sent to localhost / 127.0.0.1 / ::1.
@@ -11,14 +76,12 @@ const MAX_REDIRECTS = 5;
  */
 export function isLocalRequestHost(hostHeader: string | null): boolean {
   if (!hostHeader) return false;
-  let host = hostHeader.trim().toLowerCase();
-  if (host.startsWith("[")) {
-    const end = host.indexOf("]");
-    host = end === -1 ? host : host.slice(1, end);
-  } else {
-    host = host.replace(/:\d+$/, "");
-  }
-  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const host = hostHeader.trim().toLowerCase();
+  const match = /^(?:\[::1\]|localhost|127\.0\.0\.1)(?::(\d{1,5}))?$/.exec(host);
+  if (!match) return false;
+  if (match[1] === undefined) return true;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
 /**

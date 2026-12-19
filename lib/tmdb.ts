@@ -14,7 +14,7 @@ export interface TMDBMedia {
   overview?: string;
   poster_path?: string | null;
   backdrop_path?: string | null;
-  media_type: "movie" | "tv";
+  media_type: "movie" | "tv" | "unknown";
   release_date?: string;
   first_air_date?: string;
   vote_average?: number;
@@ -89,8 +89,13 @@ async function readLocalSnapshot(): Promise<LocalMetadataTitle[]> {
   for (const candidate of candidates) {
     try {
       const raw = await readLimitedUtf8(candidate);
-      const parsed = JSON.parse(raw) as LocalMetadataSnapshot;
-      return Array.isArray(parsed.titles) ? parsed.titles : [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object") return [];
+      const titles = (parsed as LocalMetadataSnapshot).titles;
+      if (!Array.isArray(titles)) return [];
+      return titles
+        .map(parseLocalTitle)
+        .filter((title): title is LocalMetadataTitle => title !== null);
     } catch {
       // A missing optional snapshot is the normal quota-free offline state.
     }
@@ -111,6 +116,75 @@ function localTmdbId(title: LocalMetadataTitle): number | undefined {
     : undefined;
 }
 
+function isValidYear(year: number): boolean {
+  return Number.isInteger(year) && year >= 1000 && year <= 9999;
+}
+
+function parseMediaYear(value: string): number | undefined {
+  const match = /^(\d{4})(?:-(\d{2})-(\d{2}))?$/.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  if (!isValidYear(year)) return undefined;
+  if (match[2] === undefined) return year;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return undefined;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day <= daysInMonth ? year : undefined;
+}
+
+function parseLocalTitle(value: unknown): LocalMetadataTitle | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.title !== "string" || !record.title.trim()) return null;
+
+  for (const key of ["imdbId", "mediaType", "overview"]) {
+    if (record[key] !== undefined && record[key] !== null && typeof record[key] !== "string") {
+      return null;
+    }
+  }
+  for (const key of ["posterPath", "backdropPath"]) {
+    if (record[key] !== undefined && record[key] !== null && typeof record[key] !== "string") {
+      return null;
+    }
+  }
+  for (const key of ["catalogTitles", "genres"]) {
+    if (record[key] !== undefined && (!Array.isArray(record[key]) ||
+      !record[key].every((entry) => typeof entry === "string"))) return null;
+  }
+  if (record.tmdbId !== undefined && record.tmdbId !== null &&
+    (typeof record.tmdbId !== "number" || !Number.isSafeInteger(record.tmdbId) || record.tmdbId <= 0)) {
+    return null;
+  }
+  if (record.year !== undefined && record.year !== null &&
+    (typeof record.year !== "number" || !isValidYear(record.year))) return null;
+  for (const key of ["runtimeMinutes", "votes"]) {
+    if (record[key] !== undefined && record[key] !== null &&
+      (typeof record[key] !== "number" || !Number.isSafeInteger(record[key]) || record[key] < 0)) {
+      return null;
+    }
+  }
+  if (record.rating !== undefined && record.rating !== null &&
+    (typeof record.rating !== "number" || !Number.isFinite(record.rating) ||
+      record.rating < 0 || record.rating > 10)) return null;
+
+  return {
+    imdbId: typeof record.imdbId === "string" ? record.imdbId : undefined,
+    tmdbId: typeof record.tmdbId === "number" ? record.tmdbId : undefined,
+    title: record.title,
+    catalogTitles: Array.isArray(record.catalogTitles) ? record.catalogTitles as string[] : [],
+    year: typeof record.year === "number" ? record.year : null,
+    mediaType: typeof record.mediaType === "string" ? record.mediaType : "",
+    runtimeMinutes: typeof record.runtimeMinutes === "number" ? record.runtimeMinutes : undefined,
+    genres: Array.isArray(record.genres) ? record.genres as string[] : [],
+    rating: typeof record.rating === "number" ? record.rating : undefined,
+    votes: typeof record.votes === "number" ? record.votes : undefined,
+    overview: typeof record.overview === "string" ? record.overview : "",
+    posterPath: typeof record.posterPath === "string" ? record.posterPath : null,
+    backdropPath: typeof record.backdropPath === "string" ? record.backdropPath : null,
+  };
+}
+
 function numericId(title: LocalMetadataTitle): number {
   const tmdbId = localTmdbId(title);
   if (tmdbId !== undefined) return tmdbId;
@@ -123,10 +197,22 @@ function numericId(title: LocalMetadataTitle): number {
   return -(hash + 1);
 }
 
+function localMediaType(title: LocalMetadataTitle): "movie" | "tv" | "unknown" {
+  const value = title.mediaType?.trim().toLowerCase() || "";
+  if (value.includes("tv") || value.includes("series") || value.includes("episode")) {
+    return "tv";
+  }
+  if (value.includes("movie") || value.includes("film") || value.includes("video")) {
+    return "movie";
+  }
+  return "unknown";
+}
+
 function fromLocal(title: LocalMetadataTitle): TMDBMedia {
-  const mediaType = title.mediaType?.toLowerCase().includes("tv") ||
-    title.mediaType?.toLowerCase().includes("series") ? "tv" : "movie";
-  const year = title.year ? String(title.year) : undefined;
+  const mediaType = localMediaType(title);
+  const year = typeof title.year === "number" && isValidYear(title.year)
+    ? String(title.year)
+    : undefined;
   const tmdbId = localTmdbId(title);
   return {
     id: numericId(title),
@@ -171,11 +257,7 @@ export async function searchLocalMetadata(
     .filter((title) => {
       if (!localNameMatches(title, cleanQuery)) return false;
       if (year !== undefined && title.year !== year) return false;
-      if (mediaType) {
-        const actual = title.mediaType?.toLowerCase().includes("tv") ||
-          title.mediaType?.toLowerCase().includes("series") ? "tv" : "movie";
-        if (actual !== mediaType) return false;
-      }
+      if (mediaType && localMediaType(title) !== mediaType) return false;
       return true;
     })
     .sort((a, b) => {
@@ -184,6 +266,28 @@ export async function searchLocalMetadata(
       return exactDifference || (b.rating || 0) - (a.rating || 0);
     })
     .map(fromLocal);
+}
+
+/**
+ * Automatic enrichment is deliberately stricter than interactive search.
+ * Return a record only for one exact title/alias match after all supplied
+ * filters; partial names and ambiguous remakes must remain unmatched.
+ */
+export async function findUniqueLocalMetadata(
+  query: string,
+  year?: number,
+  mediaType?: "movie" | "tv"
+): Promise<TMDBMedia | null> {
+  const cleanQuery = normalizeQuery(query);
+  if (!cleanQuery) return null;
+  const titles = await localTitles();
+  const matches = titles.filter((title) => {
+    if (!localNameMatches(title, cleanQuery, true)) return false;
+    if (year !== undefined && title.year !== year) return false;
+    if (mediaType && localMediaType(title) !== mediaType) return false;
+    return true;
+  });
+  return matches.length === 1 ? fromLocal(matches[0]) : null;
 }
 
 export function getPosterUrl(pathName?: string | null, size: "w342" | "w500" | "original" = "w500"): string {
@@ -213,10 +317,12 @@ export function getMediaTitle(item: TMDBMedia): string {
 }
 
 export function getMediaYear(item: TMDBMedia): number | undefined {
-  const dateStr = item.release_date || item.first_air_date;
-  if (!dateStr) return undefined;
-  const year = Number.parseInt(dateStr.substring(0, 4), 10);
-  return Number.isFinite(year) ? year : undefined;
+  const dateStr = item.media_type === "tv"
+    ? item.first_air_date
+    : item.media_type === "movie"
+      ? item.release_date
+      : undefined;
+  return dateStr ? parseMediaYear(dateStr) : undefined;
 }
 
 async function fetchTmdb(pathName: string): Promise<unknown | null> {
@@ -242,12 +348,82 @@ function resultsOf(data: unknown): Array<Record<string, unknown>> {
     : [];
 }
 
-function mapRemote(item: Record<string, unknown>, forcedType?: "movie" | "tv"): TMDBMedia {
-  const value = item as unknown as TMDBMedia;
+function mapRemote(
+  item: Record<string, unknown>,
+  forcedType?: "movie" | "tv"
+): TMDBMedia | null {
+  const declaredType = item.media_type;
+  if (declaredType !== undefined && declaredType !== "movie" && declaredType !== "tv") {
+    return null;
+  }
+  if (forcedType && declaredType && declaredType !== forcedType) return null;
+  const mediaType = forcedType || declaredType;
+  if ((mediaType !== "movie" && mediaType !== "tv") ||
+    typeof item.id !== "number" || !Number.isSafeInteger(item.id) || item.id <= 0) {
+    return null;
+  }
+
+  for (const key of [
+    "title", "name", "overview", "poster_path", "backdrop_path",
+    "release_date", "first_air_date", "imdb_id",
+  ]) {
+    const value = item[key];
+    if (value !== undefined && value !== null && typeof value !== "string") return null;
+  }
+  for (const key of ["release_date", "first_air_date"]) {
+    const value = item[key];
+    if (typeof value === "string" && value && !parseMediaYear(value)) return null;
+  }
+  for (const key of [
+    "vote_average", "vote_count", "runtime", "number_of_seasons", "number_of_episodes",
+  ]) {
+    const value = item[key];
+    if (value !== undefined && value !== null &&
+      (typeof value !== "number" || !Number.isFinite(value) || value < 0)) return null;
+  }
+  if (typeof item.vote_average === "number" && item.vote_average > 10) return null;
+  for (const key of ["vote_count", "runtime", "number_of_seasons", "number_of_episodes"]) {
+    const value = item[key];
+    if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
+  }
+  if (item.genre_ids !== undefined && item.genre_ids !== null &&
+    (!Array.isArray(item.genre_ids) || !item.genre_ids.every((genre) =>
+      typeof genre === "number" && Number.isSafeInteger(genre) && genre >= 0))) return null;
+
+  const title = typeof item.title === "string" ? item.title : undefined;
+  const name = typeof item.name === "string" ? item.name : undefined;
+  if (mediaType === "movie" ? !title?.trim() : !name?.trim()) return null;
+  const stringOrUndefined = (key: string) =>
+    typeof item[key] === "string" ? item[key] as string : undefined;
+  const numberOrUndefined = (key: string) =>
+    typeof item[key] === "number" ? item[key] as number : undefined;
   return {
-    ...value,
-    media_type: forcedType || (value.media_type === "tv" || value.first_air_date ? "tv" : "movie"),
+    id: item.id,
+    title,
+    name,
+    overview: stringOrUndefined("overview") || "",
+    poster_path: item.poster_path === null ? null : stringOrUndefined("poster_path"),
+    backdrop_path: item.backdrop_path === null ? null : stringOrUndefined("backdrop_path"),
+    media_type: mediaType,
+    release_date: stringOrUndefined("release_date"),
+    first_air_date: stringOrUndefined("first_air_date"),
+    vote_average: numberOrUndefined("vote_average"),
+    vote_count: numberOrUndefined("vote_count"),
+    genre_ids: Array.isArray(item.genre_ids) ? item.genre_ids as number[] : undefined,
+    runtime: numberOrUndefined("runtime"),
+    number_of_seasons: numberOrUndefined("number_of_seasons"),
+    number_of_episodes: numberOrUndefined("number_of_episodes"),
+    imdb_id: stringOrUndefined("imdb_id"),
   };
+}
+
+function remoteResults(
+  data: unknown,
+  forcedType?: "movie" | "tv"
+): TMDBMedia[] {
+  return resultsOf(data)
+    .map((item) => mapRemote(item, forcedType))
+    .filter((item): item is TMDBMedia => item !== null);
 }
 
 export type MetadataSource = "local-snapshot" | "tmdb-live";
@@ -267,7 +443,7 @@ async function localOrRemoteList(
     .slice(0, 24);
   if (!hasTmdbKey()) return { results: local, source: "local-snapshot" };
   const data = await fetchTmdb(pathName);
-  const remote = resultsOf(data).map((item) => mapRemote(item, forcedType));
+  const remote = remoteResults(data, forcedType);
   return remote.length > 0
     ? { results: remote, source: "tmdb-live" }
     : { results: local, source: "local-snapshot" };
@@ -306,23 +482,27 @@ export async function getUpcomingReleases(): Promise<TMDBMedia[]> {
 const tmdbSearchCache = new Map<string, { data: TMDBMedia[]; timestamp: number }>();
 const TMDB_CACHE_TTL = 30 * 60 * 1000;
 
-export async function searchTMDb(query: string): Promise<TMDBMedia[]> {
+export async function searchTMDb(
+  query: string,
+  year?: number,
+  mediaType?: "movie" | "tv"
+): Promise<TMDBMedia[]> {
   const cleanQ = query.trim().toLowerCase();
   if (!cleanQ) return [];
-  const cached = tmdbSearchCache.get(cleanQ);
+  const cacheKey = JSON.stringify([cleanQ, year ?? null, mediaType ?? null]);
+  const cached = tmdbSearchCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < TMDB_CACHE_TTL) return cached.data;
 
-  const local = await searchLocalMetadata(query);
+  const local = await searchLocalMetadata(query, year, mediaType);
   let results = local;
-  if (hasTmdbKey()) {
+  // Automatic enrichment is local-first after all supplied filters. Remote
+  // results must not override an exact, partial, or ambiguous local match.
+  if (local.length === 0 && hasTmdbKey()) {
     const data = await fetchTmdb(`/search/multi?query=${encodeURIComponent(query)}&page=1`);
-    const remote = resultsOf(data)
-      .filter((item) => item.media_type === "movie" || item.media_type === "tv")
-      .map((item) => mapRemote(item));
-    if (remote.length > 0) results = remote;
+    results = remoteResults(data);
   }
   if (tmdbSearchCache.size >= 500) tmdbSearchCache.clear();
-  tmdbSearchCache.set(cleanQ, { data: results, timestamp: Date.now() });
+  tmdbSearchCache.set(cacheKey, { data: results, timestamp: Date.now() });
   return results;
 }
 
@@ -353,17 +533,22 @@ export async function getTrailer(
     isSearchFallback: true,
   };
   if (!hasTmdbKey()) return fallback;
+  if (year !== undefined && !isValidYear(year)) return fallback;
 
-  const matches = await searchTMDb(title);
-  const best = matches.find((item) => {
+  const matches = await searchTMDb(title, year, mediaType);
+  const cleanTitle = normalizeQuery(title);
+  const exactMatches = matches.filter((item) => {
+    if (item.media_type !== "movie" && item.media_type !== "tv") return false;
     if (mediaType && item.media_type !== mediaType) return false;
-    if (year !== undefined) {
-      const date = item.release_date || item.first_air_date;
-      return Boolean(date && date.startsWith(String(year)));
-    }
+    const names = [item.title || "", item.name || ""];
+    if (!names.some((name) => normalizeQuery(name) === cleanTitle)) return false;
+    if (year !== undefined && getMediaYear(item) !== year) return false;
     return true;
   });
-  if (!best) return fallback;
+  // A trailer is automatic enrichment too: never pick the first partial or
+  // same-title result when the match is ambiguous.
+  if (exactMatches.length !== 1) return fallback;
+  const best = exactMatches[0];
   // Never send a synthetic local UI key to TMDb. A local record must carry a
   // real tmdbId before its trailer endpoint can be queried.
   const remoteId = best.tmdbId ?? (best.isLocal ? undefined : best.id);
@@ -376,7 +561,9 @@ export async function getTrailer(
   const selected = videos.find((video) => video.type === "Trailer" && video.official === true) ||
     videos.find((video) => video.type === "Trailer") ||
     videos.find((video) => video.type === "Teaser") || videos[0];
-  const key = typeof selected?.key === "string" ? selected.key : "";
+  const key = typeof selected?.key === "string" && /^[a-zA-Z0-9_-]+$/.test(selected.key)
+    ? selected.key
+    : "";
   if (!key) return fallback;
   return {
     found: true,

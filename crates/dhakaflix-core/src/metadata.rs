@@ -15,6 +15,8 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::media::{classify_media, MediaKind};
+
 pub const IMDB_LICENSE: &str =
     "IMDb Non-Commercial Datasets: personal and non-commercial use only; verify https://www.imdb.com/interfaces/";
 
@@ -62,7 +64,11 @@ pub struct MetadataTitle {
     pub title: String,
     /// Catalog spellings that matched this record, including original-title
     /// aliases. These make the imported snapshot searchable by local names.
-    #[serde(default, rename = "catalogTitles", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "catalogTitles",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub catalog_titles: Vec<String>,
     #[serde(default)]
     pub year: Option<u16>,
@@ -84,10 +90,27 @@ pub struct MetadataTitle {
     pub backdrop_path: Option<String>,
 }
 
+impl MetadataTitle {
+    fn is_valid(&self) -> bool {
+        const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+        !self.title.trim().is_empty()
+            && self.year.is_none_or(|year| (1000..=9999).contains(&year))
+            && self
+                .tmdb_id
+                .is_none_or(|id| id > 0 && id <= MAX_SAFE_INTEGER)
+            && self.votes.is_none_or(|votes| votes <= MAX_SAFE_INTEGER)
+            && self
+                .rating
+                .is_none_or(|rating| rating.is_finite() && (0.0..=10.0).contains(&rating))
+    }
+}
+
 impl MetadataSnapshot {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let bytes = read_json_bytes(path.as_ref(), MAX_METADATA_SNAPSHOT_BYTES)?;
-        serde_json::from_slice(&bytes).map_err(io::Error::other)
+        let mut snapshot: Self = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        snapshot.titles.retain(MetadataTitle::is_valid);
+        Ok(snapshot)
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
@@ -165,6 +188,40 @@ impl MetadataSnapshot {
         });
         matches
     }
+
+    /// Return one exact title/alias match for automatic enrichment. Interactive
+    /// search may list partial matches, but callers must never pick one here.
+    pub fn search_unique(
+        &self,
+        query: &str,
+        year: Option<u16>,
+        media_type: Option<&str>,
+    ) -> Option<&MetadataTitle> {
+        let normalized_query = normalize_title(query);
+        if normalized_query.is_empty() {
+            return None;
+        }
+        let wanted_type = media_type.map(normalize_media_type);
+        let mut matches = self.titles.iter().filter(|title| {
+            if let Some(wanted) = &wanted_type {
+                if normalize_media_type(&title.media_type) != *wanted {
+                    return false;
+                }
+            }
+            if year.is_some_and(|wanted| title.year != Some(wanted)) {
+                return false;
+            }
+            std::iter::once(&title.title)
+                .chain(title.catalog_titles.iter())
+                .any(|name| normalize_title(name) == normalized_query)
+        });
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -181,17 +238,19 @@ struct CatalogTarget {
 pub fn normalize_title(value: &str) -> String {
     value
         .chars()
-        .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
+        .filter(|character| character.is_alphanumeric())
         .collect()
 }
 
 fn normalize_media_type(value: &str) -> String {
-    let lower = value.to_ascii_lowercase();
+    let lower = value.trim().to_ascii_lowercase();
     if lower.contains("tv") || lower.contains("series") || lower.contains("episode") {
         "tv".to_string()
-    } else {
+    } else if lower.contains("movie") || lower.contains("film") || lower.contains("video") {
         "movie".to_string()
+    } else {
+        "unknown".to_string()
     }
 }
 
@@ -221,30 +280,27 @@ fn value_year(value: &Value) -> Option<u16> {
     }
 }
 
-fn looks_like_series(value: &Value) -> bool {
-    if value.get("seasons").and_then(Value::as_array).is_some_and(|s| !s.is_empty()) {
-        return true;
+fn catalog_media_type(value: &Value) -> &'static str {
+    let has_seasons = value
+        .get("seasons")
+        .and_then(Value::as_array)
+        .is_some_and(|seasons| !seasons.is_empty());
+    let raw_name = value_string(value, "rawName");
+    let raw_name = if raw_name.is_empty() {
+        value_string(value, "title")
+    } else {
+        raw_name
+    };
+    match classify_media(
+        &value_string(value, "category"),
+        &value_string(value, "serverUrl"),
+        &raw_name,
+        has_seasons,
+    ) {
+        MediaKind::Movie => "movie",
+        MediaKind::Series => "tv",
+        MediaKind::Unknown => "unknown",
     }
-    let category = value_string(value, "category").to_ascii_lowercase();
-    let url = value_string(value, "serverUrl").to_ascii_lowercase();
-    ["tv", "series", "anime", "cartoon", "korean"]
-        .iter()
-        .any(|word| {
-            category
-                .split(|character: char| !character.is_alphanumeric())
-                .any(|part| part == *word)
-        })
-        || [
-            "/tv-web-series/",
-            "/tv%20series/",
-            "/tv series/",
-            "/anime/",
-            "/cartoon/",
-            "/korean%20tv",
-            "/korean tv",
-        ]
-        .iter()
-        .any(|part| url.contains(part))
 }
 
 fn collect_targets(value: &Value, targets: &mut HashMap<String, Vec<CatalogTarget>>) {
@@ -265,7 +321,7 @@ fn collect_targets(value: &Value, targets: &mut HashMap<String, Vec<CatalogTarge
                         catalog_key: key.clone(),
                         title,
                         year: value_year(value),
-                        media_type: if looks_like_series(value) { "tv" } else { "movie" }.to_string(),
+                        media_type: catalog_media_type(value).to_string(),
                     };
                     let entries = targets.entry(key).or_default();
                     if !entries.iter().any(|existing| {
@@ -347,13 +403,26 @@ where
     let mut reader = open_tsv(path)?;
     let mut line = String::new();
     if read_bounded_line(&mut reader, &mut line)? == 0 {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: TSV file is empty", path.display()),
+        ));
     }
     let headers = line
         .trim_end_matches(['\r', '\n'])
         .split('\t')
         .map(str::to_string)
         .collect::<Vec<_>>();
+    let unique_headers = headers.iter().collect::<HashSet<_>>();
+    if unique_headers.len() != headers.len() || headers.iter().any(|header| header.is_empty()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{}: TSV headers must be non-empty and unique",
+                path.display()
+            ),
+        ));
+    }
     for required in required_headers {
         if !headers.iter().any(|header| header.as_str() == *required) {
             return Err(io::Error::new(
@@ -488,16 +557,23 @@ pub fn import_imdb(
             let genres = null_field(field(headers, row, "genres"))
                 .map(|value| value.split(',').map(str::to_string).collect())
                 .unwrap_or_default();
-            records.entry(id.to_string()).or_insert_with(|| MetadataTitle {
-                imdb_id: id.to_string(),
-                title: if title.is_empty() { original_title } else { title }.to_string(),
-                year,
-                media_type: media_type.to_string(),
-                runtime_minutes: null_field(field(headers, row, "runtimeMinutes"))
-                    .and_then(|value| value.parse().ok()),
-                genres,
-                ..MetadataTitle::default()
-            });
+            records
+                .entry(id.to_string())
+                .or_insert_with(|| MetadataTitle {
+                    imdb_id: id.to_string(),
+                    title: if title.is_empty() {
+                        original_title
+                    } else {
+                        title
+                    }
+                    .to_string(),
+                    year,
+                    media_type: media_type.to_string(),
+                    runtime_minutes: null_field(field(headers, row, "runtimeMinutes"))
+                        .and_then(|value| value.parse().ok()),
+                    genres,
+                    ..MetadataTitle::default()
+                });
             Ok(())
         },
     )?;
@@ -517,7 +593,11 @@ pub fn import_imdb(
             continue;
         };
         let entry = titles.entry(id.clone()).or_insert(record);
-        if !entry.catalog_titles.iter().any(|name| name == &target.title) {
+        if !entry
+            .catalog_titles
+            .iter()
+            .any(|name| name == &target.title)
+        {
             entry.catalog_titles.push(target.title.clone());
         }
     }
@@ -573,10 +653,8 @@ mod tests {
     use flate2::Compression;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "dhakaflix-core-{name}-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("dhakaflix-core-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
@@ -592,6 +670,7 @@ mod tests {
     #[test]
     fn normalizes_titles_without_losing_unicode() {
         assert_eq!(normalize_title("Amélie (2001)"), "amélie2001");
+        assert_eq!(normalize_title("İSTANBUL"), normalize_title("istanbul"));
         assert_eq!(normalize_title("S01E01"), "s01e01");
     }
 
@@ -623,10 +702,21 @@ mod tests {
         let output = root.join("local.json");
         let snapshot = import_imdb(&catalog, &imdb, &output).unwrap();
         assert_eq!(snapshot.titles.len(), 3);
-        assert_eq!(snapshot.search("Wedding Season", Some(2022), Some("movie"))[0].rating, Some(7.5));
-        assert!(snapshot.search("Wedding Season", Some(1999), Some("movie")).is_empty());
-        assert_eq!(snapshot.search("Show", Some(2020), Some("tv"))[0].imdb_id, "tt003");
-        assert_eq!(snapshot.search("Show", Some(2020), Some("movie"))[0].imdb_id, "tt005");
+        assert_eq!(
+            snapshot.search("Wedding Season", Some(2022), Some("movie"))[0].rating,
+            Some(7.5)
+        );
+        assert!(snapshot
+            .search("Wedding Season", Some(1999), Some("movie"))
+            .is_empty());
+        assert_eq!(
+            snapshot.search("Show", Some(2020), Some("tv"))[0].imdb_id,
+            "tt003"
+        );
+        assert_eq!(
+            snapshot.search("Show", Some(2020), Some("movie"))[0].imdb_id,
+            "tt005"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -662,11 +752,107 @@ mod tests {
         let snapshot = import_imdb(&catalog, &imdb, root.join("local.json")).unwrap();
         assert_eq!(snapshot.titles.len(), 1);
         assert_eq!(snapshot.titles[0].catalog_titles.len(), 2);
-        assert_eq!(snapshot.search("Primary Name", Some(2020), Some("movie")).len(), 1);
-        assert_eq!(snapshot.search("Catalog Alias", Some(2020), Some("movie")).len(), 1);
-        assert_eq!(snapshot.search("Catalog Alias", Some(2020), Some("movie"))[0].rating, Some(8.4));
-        assert!(snapshot.search("Ambiguous", Some(2020), Some("movie")).is_empty());
-        assert!(snapshot.search("Year Known", Some(2020), Some("movie")).is_empty());
+        assert_eq!(
+            snapshot
+                .search("Primary Name", Some(2020), Some("movie"))
+                .len(),
+            1
+        );
+        assert_eq!(
+            snapshot
+                .search("Catalog Alias", Some(2020), Some("movie"))
+                .len(),
+            1
+        );
+        assert_eq!(
+            snapshot.search("Catalog Alias", Some(2020), Some("movie"))[0].rating,
+            Some(8.4)
+        );
+        assert!(snapshot
+            .search("Ambiguous", Some(2020), Some("movie"))
+            .is_empty());
+        assert!(snapshot
+            .search("Year Known", Some(2020), Some("movie"))
+            .is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn snapshot_loading_excludes_invalid_identities_and_years() {
+        let root = temp_dir("validation");
+        let path = root.join("local.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "titles": [
+                    { "title": "Valid", "year": 2024, "mediaType": "movie" },
+                    { "title": "", "mediaType": "movie" },
+                    { "title": "Bad year", "year": 24, "mediaType": "movie" },
+                    { "title": "Bad ID", "tmdbId": 0, "mediaType": "movie" },
+                    { "title": "Bad rating", "rating": 11.0, "mediaType": "movie" }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let snapshot = MetadataSnapshot::load(&path).unwrap();
+        assert_eq!(snapshot.titles.len(), 1);
+        assert_eq!(snapshot.titles[0].title, "Valid");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unique_search_rejects_partial_and_ambiguous_matches() {
+        let snapshot = MetadataSnapshot {
+            titles: vec![
+                MetadataTitle {
+                    imdb_id: "tt001".to_string(),
+                    title: "Ambiguous".to_string(),
+                    year: Some(2020),
+                    media_type: "movie".to_string(),
+                    ..MetadataTitle::default()
+                },
+                MetadataTitle {
+                    imdb_id: "tt002".to_string(),
+                    title: "Ambiguous".to_string(),
+                    year: Some(2020),
+                    media_type: "movie".to_string(),
+                    ..MetadataTitle::default()
+                },
+                MetadataTitle {
+                    imdb_id: "tt003".to_string(),
+                    title: "Unique Movie".to_string(),
+                    year: Some(2021),
+                    media_type: "movie".to_string(),
+                    ..MetadataTitle::default()
+                },
+            ],
+            ..MetadataSnapshot::default()
+        };
+        assert!(snapshot
+            .search_unique("Ambiguous", Some(2020), Some("movie"))
+            .is_none());
+        assert!(snapshot
+            .search_unique("Unique", Some(2021), Some("movie"))
+            .is_none());
+        assert_eq!(
+            snapshot
+                .search_unique("Unique Movie", Some(2021), Some("movie"))
+                .map(|title| title.imdb_id.as_str()),
+            Some("tt003")
+        );
+    }
+
+    #[test]
+    fn empty_and_duplicate_header_tsv_files_are_invalid() {
+        let root = temp_dir("headers");
+        let empty = root.join("empty.tsv");
+        fs::write(&empty, "").unwrap();
+        assert!(read_tsv(&empty, &["tconst"], |_, _| Ok(())).is_err());
+
+        let duplicate = root.join("duplicate.tsv");
+        fs::write(&duplicate, "tconst\ttconst\ntt001\ttt002\n").unwrap();
+        assert!(read_tsv(&duplicate, &["tconst"], |_, _| Ok(())).is_err());
         let _ = fs::remove_dir_all(root);
     }
 }

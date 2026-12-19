@@ -26,6 +26,11 @@ import { MobileNavBar } from "@/components/mobile-nav-bar";
 import { VideoPlayerModal, BuiltInPlayerSource } from "@/components/video-player-modal";
 import { addToWatchHistory, isInWatchlist, toggleWatchlist } from "@/lib/user-store";
 import { classifyMedia } from "@/lib/media-classification";
+import { buildPlayerRenditions } from "@/lib/player-renditions";
+import {
+  initialEpisodeSelection,
+  reconcileRefreshedSelection,
+} from "@/lib/episode-refresh";
 import { isLocalPlaybackAvailable, useLocalPlayback } from "@/lib/app-mode";
 import {
   resolveClientStreams,
@@ -78,8 +83,12 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
   // TV & Web Series Episode Collection State
   const [isSeries, setIsSeries] = useState(false);
   const [seasons, setSeasons] = useState<DhakaSeason[]>([]);
-  const [activeSeasonNumber, setActiveSeasonNumber] = useState<number | null>(null);
-  const [selectedEpisode, setSelectedEpisode] = useState<DhakaEpisode | null>(null);
+  const [episodeSelection, setEpisodeSelection] = useState<{
+    seasonNumber: number | null;
+    episode: DhakaEpisode | null;
+  }>({ seasonNumber: null, episode: null });
+  const activeSeasonNumber = episodeSelection.seasonNumber;
+  const selectedEpisode = episodeSelection.episode;
 
   // Built-in Browser Video Player State
   const [playerSource, setPlayerSource] = useState<BuiltInPlayerSource | null>(null);
@@ -268,12 +277,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       setSeasons(snapshotSeasons);
       setStreams([]);
       setLoadingStreams(false);
-      setSelectedEpisode(null);
-      if (snapshotSeasons.length > 0) {
-        const firstSnapshot =
-          snapshotSeasons.find((s) => s.episodes.length > 0) || snapshotSeasons[0];
-        setActiveSeasonNumber(firstSnapshot.seasonNumber);
-      }
+      setEpisodeSelection(initialEpisodeSelection(snapshotSeasons));
       return;
     }
 
@@ -281,28 +285,22 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     const controller = new AbortController();
 
     if (isLikelySeries) {
-      setLoadingStreams(true);
+      // Snapshot episodes remain usable while the live folder scan refreshes
+      // them. Only a title with no snapshot needs the blocking scanner UI.
+      setLoadingStreams(snapshotSeasons.length === 0);
       setStreams([]);
       setIsSeries(true);
       setSeasons(snapshotSeasons);
-      setSelectedEpisode(null);
-
-      if (snapshotSeasons.length > 0) {
-        const firstSnapshot = snapshotSeasons.find((s) => s.episodes.length > 0) || snapshotSeasons[0];
-        setActiveSeasonNumber(firstSnapshot.seasonNumber);
-        setSelectedEpisode(firstSnapshot.episodes[0] || null);
-      }
+      setEpisodeSelection(initialEpisodeSelection(snapshotSeasons));
 
       resolveClientSeasons(movieWithSeasons, controller.signal)
         .then((resolvedSeasons) => {
           if (cancelled) return;
           const finalSeasons = resolvedSeasons.length > 0 ? resolvedSeasons : snapshotSeasons;
           setSeasons(finalSeasons);
-          const firstSeason = finalSeasons.find((s) => s.episodes.length > 0) || finalSeasons[0];
-          if (firstSeason) {
-            setActiveSeasonNumber(firstSeason.seasonNumber);
-            setSelectedEpisode(firstSeason.episodes[0] || null);
-          }
+          setEpisodeSelection((current) =>
+            reconcileRefreshedSelection(finalSeasons, current)
+          );
         })
         .catch((err: unknown) => {
           if (err instanceof Error && err.name === "AbortError") return;
@@ -314,7 +312,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
     } else {
       setIsSeries(false);
       setSeasons([]);
-      setSelectedEpisode(null);
+      setEpisodeSelection({ seasonNumber: null, episode: null });
 
       // Show the catalog's direct file at once while the live folder listing loads.
       if (movie.videoUrl) {
@@ -437,13 +435,32 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
       return;
     }
     const playerUrl = buildLocalStreamUrl(streamUrl);
+    const episode = episodeOverride ?? (isSeries ? activeEpisode : null);
+    const selectedCandidate = episode || streams.find(
+      (stream) => stream.streamUrl === streamUrl
+    ) || {
+      streamUrl,
+      quality: movie?.quality,
+      fileName: movie?.videoFileName || title,
+    };
+    const candidates = episode
+      ? [episode, ...(episode.variants || [])]
+      : streams.length > 0 ? streams : [selectedCandidate];
+    const renditions = buildPlayerRenditions(selectedCandidate, candidates).map(
+      (rendition) => ({
+        src: buildLocalStreamUrl(rendition.streamUrl),
+        label: rendition.label,
+        height: rendition.height,
+        default: rendition.selected,
+      })
+    );
     setPlayerSource({
       src: playerUrl,
       title,
       poster: backdropSource || null,
+      renditions: renditions.length > 0 ? renditions : undefined,
     });
 
-    const episode = episodeOverride ?? activeEpisode;
     const historyId = isSeries && episode
       ? episode.episodeNumber === null || episode.episodeNumber === undefined
         ? `${movie?.id || "series"}:unnumbered:${encodeURIComponent(streamUrl)}`
@@ -964,10 +981,10 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                       <button
                         key={s.seasonNumber ?? s.seasonName}
                         onClick={() => {
-                          setActiveSeasonNumber(s.seasonNumber);
-                          if (s.episodes.length > 0) {
-                            setSelectedEpisode(s.episodes[0]);
-                          }
+                          setEpisodeSelection({
+                            seasonNumber: s.seasonNumber,
+                            episode: s.episodes[0] || null,
+                          });
                         }}
                         className={`shrink-0 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition active:scale-95 whitespace-nowrap cursor-pointer ${
                           isSelected
@@ -1010,7 +1027,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                   const episodeTitle = `${movie.title} S${seasonNumberLabel(activeSeasonNumber)}E${episodeNumberLabel(ep.episodeNumber)} - ${ep.title}`;
 
                   const playCurrentEpisode = () => {
-                    setSelectedEpisode(ep);
+                    setEpisodeSelection((current) => ({ ...current, episode: ep }));
                     openBuiltInPlayer(ep.streamUrl, episodeTitle, ep);
                   };
 
@@ -1023,7 +1040,7 @@ export function MovieDetailsView({ initialMovie, id }: MovieDetailsViewProps) {
                       date: variant.date,
                       quality: variant.quality,
                     };
-                    setSelectedEpisode(ep);
+                    setEpisodeSelection((current) => ({ ...current, episode: ep }));
                     openBuiltInPlayer(
                       variant.streamUrl,
                       `${episodeTitle} (${variant.quality})`,

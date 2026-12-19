@@ -9,14 +9,19 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const title = searchParams.get("title")?.trim();
   const yearValue = searchParams.get("year");
-  const parsedYear = yearValue ? Number.parseInt(yearValue, 10) : undefined;
-  const year = parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined;
+  const year = yearValue ? Number(yearValue) : undefined;
   const rawType = searchParams.get("type");
-  const type = rawType === "tv" || rawType === "movie" ? rawType : undefined;
 
   if (!title) {
     return NextResponse.json({ error: "Missing title parameter" }, { status: 400 });
   }
+  if (year !== undefined && (!Number.isInteger(year) || year < 1000 || year > 9999)) {
+    return NextResponse.json({ error: "Invalid year parameter" }, { status: 400 });
+  }
+  if (rawType !== null && rawType !== "tv" && rawType !== "movie") {
+    return NextResponse.json({ error: "Invalid type parameter" }, { status: 400 });
+  }
+  const type = rawType === "tv" || rawType === "movie" ? rawType : undefined;
 
   // With no explicitly configured key this returns a YouTube search fallback
   // without making a TMDb request. Local catalog browsing remains available.

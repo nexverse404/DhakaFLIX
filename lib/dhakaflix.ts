@@ -245,9 +245,8 @@ export function parseFolderTitle(folderName: string) {
   title = title.replace(/[\(\[\-:,\s]+$/, "").trim();
   title = title.replace(/\s+/g, " ").trim();
 
-  let quality = detectQuality(folderName);
-  if (quality === "Unknown" && /FitGirl/i.test(folderName)) quality = "FitGirl Repack";
-  else if (quality === "Unknown" && /DODI/i.test(folderName)) quality = "DODI Repack";
+  // Release-group names are not resolution/quality evidence.
+  const quality = detectQuality(folderName);
 
   return { title: title || folderName, year, quality };
 }

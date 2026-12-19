@@ -2,16 +2,21 @@ import fs from "fs";
 import path from "path";
 import { parseFolderTitle } from "./dhakaflix";
 import { classifyMedia } from "./media-classification";
-import { searchLocalMetadata, getPosterUrl, getBackdropUrl } from "./tmdb";
+import { findUniqueLocalMetadata, getPosterUrl, getBackdropUrl, getMediaYear } from "./tmdb";
+import { parseDhakaUrl } from "./local-proxy";
 
-function isSeriesItem(item: any): boolean {
+function catalogMediaKind(item: any): ReturnType<typeof classifyMedia> {
   return classifyMedia({
     category: item.category,
     serverUrl: item.serverUrl,
     rawName: item.rawName || item.videoFileName,
     title: item.title,
     hasSnapshotSeasons: Array.isArray(item.seasons) && item.seasons.length > 0,
-  }) === "series";
+  });
+}
+
+function isSeriesItem(item: any): boolean {
+  return catalogMediaKind(item) === "series";
 }
 
 const CATEGORY_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -309,76 +314,79 @@ async function loadHomeCatalog(): Promise<any | null> {
   return fallbackData;
 }
 
+export function normalizeCatalogUrl(value?: string): string {
+  const trimmed = (value || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    // URL normalizes scheme/host case but preserves the case-sensitive path.
+    parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return parsed.toString();
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+export function uniqueCatalogMatch(items: any[]): any | null {
+  const distinct = new Map<string, any>();
+  for (const item of items) {
+    // Home/category repetition is safe only when all identity fields agree.
+    // Conflicting duplicate IDs or URLs must not be resolved by load order.
+    const identity = JSON.stringify([
+      String(item?.id || ""),
+      normalizeCatalogUrl(item?.serverUrl),
+      String(item?.title || "").trim().toLowerCase(),
+    ]);
+    if (!distinct.has(identity)) distinct.set(identity, item);
+  }
+  return distinct.size === 1 ? distinct.values().next().value : null;
+}
+
+async function catalogItems(categoryKeys: string[]): Promise<any[]> {
+  const items: any[] = [];
+  for (const key of categoryKeys) {
+    const catalog = await getCategoryCatalog(key);
+    if (Array.isArray(catalog?.items)) items.push(...catalog.items);
+  }
+  return items;
+}
+
+async function homeItems(): Promise<any[]> {
+  const home = await getHomeCatalog();
+  return (home?.sections || []).flatMap((section: any) =>
+    Array.isArray(section.items) ? section.items : []
+  );
+}
+
 /**
  * Find a specific TV series item from data/catalog/tvSeries.json
  */
 export async function findTvSeriesItem(url?: string, title?: string): Promise<any | null> {
-  const catKeys = ["tvSeries", "koreanTv", "cartoonTv"];
   const cleanT = (s?: string) =>
     (s || "")
       .toLowerCase()
       .replace(/[\(\[]?tv\s+(?:mini\s+)?series[^\)\]]*[\)\]]?/gi, "")
       .replace(/\b(1080p|720p|2160p|4k)\b/gi, "")
       .trim();
+  const items = [
+    ...await homeItems(),
+    ...await catalogItems(["tvSeries", "koreanTv", "cartoonTv"]),
+  ];
+  const normUrl = normalizeCatalogUrl(url);
 
-  const normUrl = url ? url.toLowerCase().replace(/\/+$/, "") : "";
-  const normTitle = cleanT(title);
-
-  const catalogs: any[] = [];
-  for (const catKey of catKeys) {
-    const tvCatalog = await getCategoryCatalog(catKey);
-    if (tvCatalog?.items && Array.isArray(tvCatalog.items)) {
-      catalogs.push(tvCatalog.items);
-    }
-  }
-
-  // Pass 1: Exact serverUrl match across all series catalogs
   if (normUrl) {
-    for (const items of catalogs) {
-      for (const item of items) {
-        if (item.serverUrl) {
-          const itemUrl = item.serverUrl.toLowerCase().replace(/\/+$/, "");
-          if (itemUrl === normUrl) return item;
-        }
-      }
-    }
-
-    // Pass 2: URL inclusion match
-    for (const items of catalogs) {
-      for (const item of items) {
-        if (item.serverUrl) {
-          const itemUrl = item.serverUrl.toLowerCase().replace(/\/+$/, "");
-          if (normUrl.includes(itemUrl) || itemUrl.includes(normUrl)) return item;
-        }
-      }
-    }
+    // A supplied URL is identity evidence. Never fall back to a title when it
+    // did not match, and never choose between duplicate URL matches.
+    return uniqueCatalogMatch(items.filter(
+      (item) => item.serverUrl && normalizeCatalogUrl(item.serverUrl) === normUrl
+    ));
   }
 
-  // Pass 3: Exact title match
-  if (normTitle) {
-    for (const items of catalogs) {
-      for (const item of items) {
-        if (item.title) {
-          const itemClean = cleanT(item.title);
-          if (itemClean === normTitle && isSeriesItem(item)) return item;
-        }
-      }
-    }
-
-    // Pass 4: Fuzzy / inclusion title match
-    if (normTitle.length >= 3) {
-      for (const items of catalogs) {
-        for (const item of items) {
-          if (item.title) {
-            const itemClean = cleanT(item.title);
-            if ((itemClean.includes(normTitle) || normTitle.includes(itemClean)) && isSeriesItem(item)) return item;
-          }
-        }
-      }
-    }
-  }
-
-  return null;
+  const normTitle = cleanT(title);
+  if (!normTitle) return null;
+  return uniqueCatalogMatch(items.filter(
+    (item) => item.title && cleanT(item.title) === normTitle && isSeriesItem(item)
+  ));
 }
 
 /**
@@ -386,56 +394,39 @@ export async function findTvSeriesItem(url?: string, title?: string): Promise<an
  */
 export async function findCatalogStreamItem(url?: string, title?: string): Promise<any | null> {
   if (!url && !title) return null;
-
-  // 1. Check TV Series if url or title looks like a series
-  const isSeries = classifyMedia({
+  const mediaKind = classifyMedia({
     serverUrl: url,
     title,
     rawName: title,
     hasSnapshotSeasons: false,
-  }) === "series";
+  });
+  if (mediaKind === "series") return findTvSeriesItem(url, title);
 
-  if (isSeries) {
-    const tvItem = await findTvSeriesItem(url, title);
-    if (tvItem) return tvItem;
+  const movieCategories = [
+    "movies1080p", "hindi", "movies720p", "foreign", "southDubbed",
+    "animation1080p", "southMovies", "kolkata", "animation", "movies3D",
+    "imdb250", "documentary",
+  ];
+  const categoryKeys = mediaKind === "unknown"
+    ? ["tvSeries", "koreanTv", "cartoonTv", ...movieCategories]
+    : movieCategories;
+  const items = [...await homeItems(), ...await catalogItems(categoryKeys)];
+  const normUrl = normalizeCatalogUrl(url);
+  if (normUrl) {
+    return uniqueCatalogMatch(items.filter(
+      (item) => item.serverUrl && normalizeCatalogUrl(item.serverUrl) === normUrl
+    ));
   }
 
-  // 2. Check Home items first (fast ~250 items scan)
-  const home = await getHomeCatalog();
-  if (home?.sections) {
-    const normUrl = url ? url.toLowerCase().replace(/\/+$/, "") : "";
-    const normTitle = title ? title.toLowerCase().trim() : "";
-    for (const sec of home.sections) {
-      for (const item of sec.items || []) {
-        if (normUrl && item.serverUrl && item.serverUrl.toLowerCase().replace(/\/+$/, "") === normUrl) {
-          return item;
-        }
-        if (normTitle && item.title && item.title.toLowerCase().trim() === normTitle) {
-          return item;
-        }
-      }
-    }
-  }
-
-  // 3. Fallback to movies1080p, hindi, foreign
-  const priorityCategories = ["movies1080p", "hindi", "movies720p", "foreign", "southDubbed", "animation1080p"];
-  const normUrl = url ? url.toLowerCase().replace(/\/+$/, "") : "";
-  const normTitle = title ? title.toLowerCase().trim() : "";
-
-  for (const cat of priorityCategories) {
-    const catalog = await getCategoryCatalog(cat);
-    if (!catalog?.items) continue;
-    for (const item of catalog.items) {
-      if (normUrl && item.serverUrl && item.serverUrl.toLowerCase().replace(/\/+$/, "") === normUrl) {
-        return item;
-      }
-      if (normTitle && item.title && item.title.toLowerCase().trim() === normTitle) {
-        return item;
-      }
-    }
-  }
-
-  return null;
+  // Unknown kinds have no safe title-only lookup. Movie title lookup still
+  // requires positive movie evidence and exactly one distinct catalog item.
+  if (mediaKind === "unknown") return null;
+  const normTitle = (title || "").toLowerCase().trim();
+  if (!normTitle) return null;
+  return uniqueCatalogMatch(items.filter(
+    (item) => item.title && item.title.toLowerCase().trim() === normTitle &&
+      catalogMediaKind(item) === mediaKind
+  ));
 }
 
 /**
@@ -452,121 +443,92 @@ export async function findCatalogMovieById(id: string): Promise<any | null> {
     // Keep the raw id when it contains a malformed percent escape.
   }
 
-  // 1. Check Home catalog first (fastest, covers all spotlight and top rows)
-  const home = await getHomeCatalog();
-  if (home?.sections) {
-    for (const sec of home.sections) {
-      for (const item of sec.items || []) {
-        if (item.id === decodedId || item.id === id) {
-          return item;
-        }
-      }
-    }
-  }
-
-  // 2. Decode base64url if applicable
   let decodedUrl = "";
-  try {
-    const buf = Buffer.from(decodedId, "base64url");
-    const str = buf.toString("utf-8");
-    if (str.startsWith("http://") || str.startsWith("https://")) {
-      decodedUrl = str;
-    }
-  } catch {}
-
-  const normDecodedUrl = decodedUrl ? decodedUrl.toLowerCase().replace(/\/+$/, "") : "";
-
-  // 3. Search main sections in priority order
-  const prioritySections = [
-    "tvSeries",
-    "koreanTv",
-    "cartoonTv",
-    "movies1080p",
-    "hindi",
-    "imdb250",
-    "documentary",
-    "southDubbed",
-    "southMovies",
-    "kolkata",
-    "animation1080p",
-    "foreign",
-    "movies720p",
-    "animation",
-    "movies3D",
-  ];
-
-  for (const catKey of prioritySections) {
-    const catalog = await getCategoryCatalog(catKey);
-    if (!catalog?.items || !Array.isArray(catalog.items)) continue;
-    for (const item of catalog.items) {
-      if (item.id === decodedId || item.id === id) {
-        return item;
-      }
-      if (normDecodedUrl && item.serverUrl) {
-        const itemUrl = item.serverUrl.toLowerCase().replace(/\/+$/, "");
-        if (itemUrl === normDecodedUrl) {
-          return item;
-        }
-      }
-    }
-  }
-
-  // 4. Try global stream lookup via decoded URL
-  if (decodedUrl) {
-    const streamItem = await findCatalogStreamItem(decodedUrl);
-    if (streamItem) return streamItem;
-
-    // 5. On-the-fly synthesis for direct BDIX URLs
+  if (/^[a-zA-Z0-9_-]+={0,2}$/.test(decodedId)) {
     try {
-      const u = new URL(decodedUrl);
-      const segments = u.pathname.split("/").filter(Boolean);
-      const lastSeg = segments[segments.length - 1] || "";
-      const rawName = decodeURIComponent(lastSeg);
-      const { title, year, quality } = parseFolderTitle(rawName);
-
-      let sourceServer = "Server 14";
-      if (decodedUrl.includes("172.16.50.14")) sourceServer = "Server 14";
-      else if (decodedUrl.includes("172.16.50.10")) sourceServer = "Server 10";
-      else if (decodedUrl.includes("172.16.50.7")) sourceServer = "Server 7";
-      else if (decodedUrl.includes("172.16.50.8")) sourceServer = "Server 8";
-
-      const isSeries = classifyMedia({
-        serverUrl: decodedUrl,
-        rawName,
-        title,
-        hasSnapshotSeasons: false,
-      }) === "series";
-
-      // Direct URLs are resolved entirely from the local optional snapshot;
-      // this path never needs a TMDb key or a remote search request.
-      const localMatches = await searchLocalMetadata(
-        title,
-        year,
-        isSeries ? "tv" : "movie"
-      );
-      const best = localMatches[0];
-      const localYear = best?.release_date || best?.first_air_date
-        ? Number.parseInt((best.release_date || best.first_air_date || "").slice(0, 4), 10)
-        : undefined;
-
-      return {
-        id: decodedId,
-        title: best?.title || best?.name || title,
-        rawName,
-        year: year ?? localYear,
-        quality: quality || "Unknown",
-        serverUrl: decodedUrl,
-        sourceServer,
-        category: isSeries ? "TV & Web Series" : "English Movies - 1080p",
-        poster: best?.poster_path ? getPosterUrl(best.poster_path) : "",
-        backdrop: best?.backdrop_path ? getBackdropUrl(best.backdrop_path) : undefined,
-        overview: best?.overview || "",
-        rating: best?.vote_average,
-        modifiedDate: (year || localYear)?.toString() || "Unknown",
-      };
-    } catch {}
+      const bytes = Buffer.from(decodedId, "base64url");
+      const canonical = bytes.toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_");
+      // Node's base64 decoder is deliberately lenient. Accept only the two
+      // canonical forms (padded or unpadded), matching the Rust decoder and
+      // rejecting alternate trailing bits or unnecessary padding.
+      if (decodedId !== canonical && decodedId !== canonical.replace(/=+$/, "")) {
+        throw new Error("Non-canonical base64url ID");
+      }
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      // Validate before catalog matching as well as before synthesis. An
+      // external URL must not become trusted merely because a snapshot row
+      // happens to contain the same string.
+      decodedUrl = parseDhakaUrl(decoded)?.toString() || "";
+    } catch {
+      // Ordinary catalog IDs are not canonical base64url-encoded DhakaFLIX URLs.
+    }
   }
 
-  return null;
-}
+  const prioritySections = [
+    "tvSeries", "koreanTv", "cartoonTv", "movies1080p", "hindi",
+    "imdb250", "documentary", "southDubbed", "southMovies", "kolkata",
+    "animation1080p", "foreign", "movies720p", "animation", "movies3D",
+  ];
+  const items = [...await homeItems(), ...await catalogItems(prioritySections)];
+  const normDecodedUrl = normalizeCatalogUrl(decodedUrl);
+  const exactMatches = items.filter((item) => normDecodedUrl
+    ? Boolean(item.serverUrl && normalizeCatalogUrl(item.serverUrl) === normDecodedUrl)
+    : item.id === decodedId || item.id === id
+  );
+  // This also handles duplicates: the same item repeated in Home and a
+  // category is one identity; conflicting IDs, URLs, or titles are ambiguous.
+  if (exactMatches.length > 0) return uniqueCatalogMatch(exactMatches);
+  if (!decodedUrl) return null;
 
+  const parsedUrl = parseDhakaUrl(decodedUrl);
+  if (!parsedUrl) return null;
+
+  const segments = parsedUrl.pathname.split("/").filter(Boolean);
+  const lastSegment = segments[segments.length - 1] || "";
+  let rawName = lastSegment;
+  try {
+    rawName = decodeURIComponent(lastSegment);
+  } catch {
+    return null;
+  }
+  const { title, year, quality } = parseFolderTitle(rawName);
+  const serverByHost: Record<string, string> = {
+    "172.16.50.14": "Server 14",
+    "172.16.50.12": "Server 12",
+    "172.16.50.10": "Server 10",
+    "172.16.50.7": "Server 7",
+    "172.16.50.8": "Server 8",
+  };
+  const mediaKind = classifyMedia({
+    serverUrl: decodedUrl,
+    rawName,
+    title,
+    hasSnapshotSeasons: false,
+  });
+  const best = mediaKind === "unknown" ? null : await findUniqueLocalMetadata(
+    title,
+    year,
+    mediaKind === "series" ? "tv" : "movie"
+  );
+  const localYear = best ? getMediaYear(best) : undefined;
+
+  return {
+    id: decodedId,
+    title: best?.title || best?.name || title,
+    rawName,
+    year: year ?? localYear,
+    quality: quality || "Unknown",
+    serverUrl: decodedUrl,
+    sourceServer: serverByHost[parsedUrl.hostname] || "Unknown",
+    category: mediaKind === "series"
+      ? "TV & Web Series"
+      : mediaKind === "movie" ? "Movies" : "Unknown",
+    poster: best?.poster_path ? getPosterUrl(best.poster_path) : "",
+    backdrop: best?.backdrop_path ? getBackdropUrl(best.backdrop_path) : undefined,
+    overview: best?.overview || "",
+    rating: best?.vote_average,
+    modifiedDate: (year || localYear)?.toString() || "Unknown",
+  };
+}

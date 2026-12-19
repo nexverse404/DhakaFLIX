@@ -1,6 +1,6 @@
 [package]
 name = "dhakaflix"
-version = "1.0.11"
+version = "1.0.12"
 description = "DhakaFLIX desktop app with a built-in video player"
 authors = ["DhakaFLIX"]
 edition = "2021"

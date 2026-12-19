@@ -1,7 +1,5 @@
-#![cfg_attr(test, allow(dead_code))]
-
 use axum::body::Body;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
@@ -32,15 +30,42 @@ pub fn is_local_request_host(host_header: Option<&str>) -> bool {
     let Some(raw) = host_header else {
         return false;
     };
-    let mut host = raw.trim().to_lowercase();
-    if host.starts_with('[') {
-        if let Some(end) = host.find(']') {
-            host = host[1..end].to_string();
+    let host = raw.trim().to_lowercase();
+    let (name, port) = if let Some(bracketed) = host.strip_prefix('[') {
+        let Some(end) = bracketed.find(']') else {
+            return false;
+        };
+        let name = &bracketed[..end];
+        if name != "::1" {
+            return false;
         }
-    } else if let Some(pos) = host.rfind(':') {
-        host = host[..pos].to_string();
+        let remainder = &bracketed[end + 1..];
+        let port = if remainder.is_empty() {
+            None
+        } else {
+            let Some(port) = remainder.strip_prefix(':') else {
+                return false;
+            };
+            Some(port)
+        };
+        (name, port)
+    } else if let Some((name, port)) = host.rsplit_once(':') {
+        if name.contains(':') {
+            return false;
+        }
+        (name, Some(port))
+    } else {
+        (host.as_str(), None)
+    };
+    if !matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        return false;
     }
-    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+    port.is_none_or(|value| {
+        value.len() <= 5
+            && !value.is_empty()
+            && value.bytes().all(|byte| byte.is_ascii_digit())
+            && value.parse::<u16>().is_ok_and(|port| port >= 1)
+    })
 }
 
 /// Follows redirects only when they stay on the DhakaFLIX BDIX subnet.
@@ -82,6 +107,13 @@ pub fn parse_dhaka_url(input: Option<&str>) -> Option<Url> {
         return None;
     }
     Some(url)
+}
+
+/// A full 200 response to a Range request must not advertise random access.
+pub fn should_forward_accept_ranges(request_range: Option<&str>, status: StatusCode) -> bool {
+    request_range.is_none()
+        || status == StatusCode::PARTIAL_CONTENT
+        || status == StatusCode::RANGE_NOT_SATISFIABLE
 }
 
 /// Returns a video Content-Type from a file name when DhakaFLIX sends none.
@@ -191,11 +223,18 @@ pub async fn local_list(
     response
 }
 
+fn has_unsupported_content_encoding(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_ENCODING).is_some_and(|value| {
+        value
+            .to_str()
+            .is_none_or(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
+    })
+}
+
 pub async fn local_stream(
     State(state): State<AppState>,
     method: Method,
     headers: HeaderMap,
-    OriginalUri(uri): OriginalUri,
     Path(_path): Path<String>,
     Query(query): Query<UrlQuery>,
 ) -> Response {
@@ -206,6 +245,9 @@ pub async fn local_stream(
         return text_response(StatusCode::BAD_REQUEST, "Invalid DhakaFLIX URL", None);
     };
 
+    // Derive MIME and download names from the validated target rather than a
+    // caller-controlled local path segment.
+    let file_name = file_name_from_path(target.path());
     let is_head = method == Method::HEAD;
     let upstream_method = if is_head { Method::HEAD } else { Method::GET };
     let mut request = state.proxy_client.request(upstream_method, target);
@@ -215,7 +257,9 @@ pub async fn local_stream(
     if let Some(if_range) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) {
         request = request.header(header::IF_RANGE, if_range);
     }
-    request = request.header(header::ACCEPT, "*/*");
+    request = request
+        .header(header::ACCEPT, "*/*")
+        .header(header::ACCEPT_ENCODING, "identity");
 
     let upstream = match tokio::time::timeout(Duration::from_secs(30), request.send()).await {
         Ok(Ok(response)) => response,
@@ -235,6 +279,16 @@ pub async fn local_stream(
         }
     };
 
+    // This reqwest build does not decode content codings. Never forward an
+    // encoded body while omitting Content-Encoding and trusting its old length.
+    if has_unsupported_content_encoding(upstream.headers()) {
+        return text_response(
+            StatusCode::BAD_GATEWAY,
+            "DhakaFLIX stream returned an unsupported content encoding",
+            None,
+        );
+    }
+
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut response_headers = HeaderMap::new();
@@ -246,7 +300,6 @@ pub async fn local_stream(
         }
     }
 
-    let file_name = file_name_from_path(uri.path());
     if !response_headers.contains_key(header::CONTENT_TYPE) {
         if let Some(guessed) = guess_video_content_type(&file_name) {
             if let Ok(value) = HeaderValue::from_str(guessed) {
@@ -254,8 +307,19 @@ pub async fn local_stream(
             }
         }
     }
-    // Only relay Range support actually advertised by the upstream. A 200
-    // response to a Range request is a valid full response, not proof of 206.
+    // Do not claim random access when this Range request received a full 200.
+    // Movi can then use its forward-only linear playback path.
+    if !should_forward_accept_ranges(
+        headers
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok()),
+        status,
+    ) {
+        response_headers.remove(header::ACCEPT_RANGES);
+    }
+    if status != StatusCode::PARTIAL_CONTENT && status != StatusCode::RANGE_NOT_SATISFIABLE {
+        response_headers.remove(header::CONTENT_RANGE);
+    }
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response_headers.insert(
         HeaderName::from_static("x-content-type-options"),
@@ -296,6 +360,12 @@ mod tests {
         assert!(is_local_request_host(Some("localhost:3000")));
         assert!(is_local_request_host(Some("[::1]:3000")));
         assert!(!is_local_request_host(Some("example.com")));
+        assert!(!is_local_request_host(Some("[::1].example.com")));
+        assert!(!is_local_request_host(Some("[::1]evil")));
+        assert!(!is_local_request_host(Some("[localhost]:3000")));
+        assert!(!is_local_request_host(Some("localhost:")));
+        assert!(!is_local_request_host(Some("localhost:65536")));
+        assert!(!is_local_request_host(Some("::1")));
         assert!(!is_local_request_host(None));
     }
 
@@ -307,6 +377,37 @@ mod tests {
         assert!(parse_dhaka_url(Some("http://172.16.50.0/x")).is_none());
         assert!(parse_dhaka_url(Some("http://user:pass@172.16.50.14/x")).is_none());
         assert!(parse_dhaka_url(None).is_none());
+    }
+
+    #[test]
+    fn ignored_ranges_do_not_advertise_random_access() {
+        assert!(!should_forward_accept_ranges(
+            Some("bytes=100-"),
+            StatusCode::OK
+        ));
+        assert!(should_forward_accept_ranges(
+            Some("bytes=100-"),
+            StatusCode::PARTIAL_CONTENT
+        ));
+        assert!(should_forward_accept_ranges(None, StatusCode::OK));
+    }
+
+    #[test]
+    fn rejects_encoded_streams_unless_they_are_identity() {
+        let mut headers = HeaderMap::new();
+        assert!(!has_unsupported_content_encoding(&headers));
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        assert!(!has_unsupported_content_encoding(&headers));
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(has_unsupported_content_encoding(&headers));
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        assert!(has_unsupported_content_encoding(&headers));
     }
 
     #[test]

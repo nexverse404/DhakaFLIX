@@ -7,7 +7,7 @@ import { MovieDetailsView } from "./movie-details-view";
 
 function MoviePageContent() {
   const searchParams = useSearchParams();
-  const id = searchParams.get("id") || "";
+  const id = searchParams?.get("id") || "";
   return <MovieDetailsView initialMovie={null} id={id} />;
 }
 

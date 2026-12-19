@@ -20,7 +20,12 @@ test("movie titles containing Season or S3 are not series evidence", () => {
   }
   assert.equal(classifyMedia({ category: "TV & Web Series", rawName: "Wedding Season" }), "series");
   assert.equal(classifyMedia({ rawName: "Show.S01E01.720p.mkv" }), "series");
+  assert.equal(classifyMedia({ rawName: "Show.S01 E01.720p.mkv" }), "series");
+  assert.equal(classifyMedia({ rawName: "Show.Episode 2.mkv" }), "series");
+  assert.equal(classifyMedia({ rawName: "TVSeries.mkv" }), "series");
   assert.equal(classifyMedia({ rawName: "Show.S01E.720p" }), "unknown");
+  assert.equal(classifyMedia({ rawName: "Movie.2024.1080p.mkv" }), "unknown");
+  assert.equal(classifyMedia({ rawName: "Movie.2024.1080p.mkv", serverUrl: "http://172.16.50.14/Movies/Movie.2024.1080p.mkv" }), "movie");
   assert.equal(classifyMedia({ category: "Foreign Language Movies", rawName: "Black & White Episode 1: The Dawn of Assault (2012) 480p" }), "movie");
   assert.equal(classifyMedia({ category: "Foreign Language Movies", rawName: "5x2 (2004) (France)" }), "movie");
   assert.equal(classifyMedia({ category: "English Movies", rawName: "10x10 (2018) 720p [Dual Audio]" }), "movie");

@@ -1,5 +1,3 @@
-#![cfg_attr(test, allow(dead_code))]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -343,11 +341,32 @@ async fn trailer_handler(
             None,
         );
     };
-    let year = query.year.and_then(|value| value.parse::<i64>().ok());
-    let payload = state
-        .tmdb
-        .trailer(&title, year, query.media_type.as_deref())
-        .await;
+    let year = match query.year.as_deref() {
+        None | Some("") => None,
+        Some(value) => match value.parse::<i64>() {
+            Ok(year) if (1000..=9999).contains(&year) => Some(year),
+            _ => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "Invalid year parameter"}),
+                    None,
+                )
+            }
+        },
+    };
+    let media_type = match query.media_type.as_deref() {
+        None => None,
+        Some("tv") => Some("tv"),
+        Some("movie") => Some("movie"),
+        Some(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "Invalid type parameter"}),
+                None,
+            )
+        }
+    };
+    let payload = state.tmdb.trailer(&title, year, media_type).await;
     json_response(StatusCode::OK, &payload, Some(TRAILER_CACHE))
 }
 

@@ -8,7 +8,6 @@ export interface MediaClassificationInput {
   hasSnapshotSeasons?: boolean;
 }
 
-const VIDEO_FILE = /\.(mkv|mp4|avi|mov|wmv|m4v|webm|ts)(?:$|\?)/i;
 const SERIES_CATEGORY = /(?:^|\b)(?:tv|series|anime|cartoon|korean|show|drama)(?:\b|$)/i;
 const MOVIE_CATEGORY = /(?:^|\b)(?:movie|movies|film|films)(?:\b|$)/i;
 const SERIES_PATH = /\/(?:TV-WEB-Series|TV%20Series|TV Series|Anime|Cartoon|KOREAN%20TV|KOREAN TV)(?:\/|$)/i;
@@ -40,9 +39,9 @@ export function classifyMedia({
   }
   if (movieContext) return "movie";
 
-  const isDirectFile = VIDEO_FILE.test(rawName) || VIDEO_FILE.test(serverUrl);
   if (EPISODE_PATTERN.test(rawName)) return "series";
-  if (isDirectFile) return "movie";
+  // A video extension proves only that the file is video, not that it is a
+  // movie. Without folder/category/episode evidence, leave the kind unknown.
   return "unknown";
 }
 
@@ -68,6 +67,20 @@ export function resolutionFromText(value: string): string | null {
     if (tokens.has(token)) return label;
   }
   return null;
+}
+
+/** Numeric source height for Movi's data-height quality-ladder attribute. */
+export function resolutionHeight(value: string): number | null {
+  switch (resolutionFromText(value)) {
+    case "4K UHD": return 2160;
+    case "1080p": return 1080;
+    case "720p": return 720;
+    case "576p": return 576;
+    case "540p": return 540;
+    case "480p": return 480;
+    case "360p": return 360;
+    default: return null;
+  }
 }
 
 function hasWord(value: string, expression: RegExp): boolean {

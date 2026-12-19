@@ -16,6 +16,21 @@ test("local metadata works without a key and does not invent missing fields", as
       mediaType: "movie",
       rating: 7.2,
       runtimeMinutes: 101,
+    }, {
+      imdbId: "tt0000002",
+      title: "İSTANBUL",
+      mediaType: "movie",
+    }, {
+      title: 42,
+      mediaType: "movie",
+    }, {
+      title: "Bad Year",
+      year: "2024",
+      mediaType: "movie",
+    }, {
+      title: "Bad ID",
+      tmdbId: -4,
+      mediaType: "movie",
     }],
   }));
   const oldPath = process.env.DHAKAFLIX_METADATA_PATH;
@@ -38,12 +53,18 @@ test("local metadata works without a key and does not invent missing fields", as
     assert.equal(results[0].isLocal, true);
     assert.ok(results[0].id < 0);
     assert.equal((await tmdb.searchLocalMetadata("Local Alias", undefined, "movie")).length, 1);
+    assert.equal((await tmdb.searchLocalMetadata("istanbul", undefined, "movie")).length, 1);
     assert.equal((await tmdb.searchLocalMetadata("Local Movie", 2024, "movie")).length, 0);
     assert.equal((await tmdb.searchLocalMetadata("Local Alias", 2024, "movie")).length, 0);
     const list = await tmdb.getMetadataList("/movie/popular?page=1", "movie");
     assert.equal(list.source, "local-snapshot");
-    assert.equal(list.results.length, 1);
+    assert.equal(list.results.length, 2);
     assert.equal(tmdb.getMediaYear(results[0]), undefined);
+    assert.equal((await tmdb.searchLocalMetadata("Bad")).length, 0);
+    assert.equal(tmdb.getMediaYear({ id: 1, media_type: "movie", release_date: "2024-02-29" }), 2024);
+    assert.equal(tmdb.getMediaYear({ id: 1, media_type: "movie", release_date: "2023-02-29" }), undefined);
+    assert.equal(tmdb.getMediaYear({ id: 1, media_type: "movie", release_date: "2024junk" }), undefined);
+    assert.equal(tmdb.getMediaYear({ id: 1, media_type: "tv", release_date: "2024" }), undefined);
     assert.equal(tmdb.formatMediaDuration({ ...results[0], runtime: undefined }), "Runtime unknown");
     assert.equal(tmdb.formatMediaDuration({ ...results[0], media_type: "tv" }), "Series");
     const trailer = await tmdb.getTrailer("Local Movie", undefined, "movie");

@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  createLocalStreamHeaders,
   guessVideoContentType,
   isLocalRequestHost,
+  localStreamFileName,
   parseDhakaUrl,
+  shouldForwardAcceptRanges,
 } from "../lib/local-proxy";
 import {
   fetchDhakaWithValidatedRedirects,
@@ -22,6 +25,12 @@ test("isLocalRequestHost accepts loopback hosts only", () => {
   assert.equal(isLocalRequestHost("[::1]:3000"), true);
   assert.equal(isLocalRequestHost("dhakaflix.vercel.app"), false);
   assert.equal(isLocalRequestHost("localhost.example.com"), false);
+  assert.equal(isLocalRequestHost("[::1].example.com"), false);
+  assert.equal(isLocalRequestHost("[::1]evil"), false);
+  assert.equal(isLocalRequestHost("[localhost]:3000"), false);
+  assert.equal(isLocalRequestHost("localhost:"), false);
+  assert.equal(isLocalRequestHost("localhost:65536"), false);
+  assert.equal(isLocalRequestHost("::1"), false);
   assert.equal(isLocalRequestHost(null), false);
 });
 
@@ -44,6 +53,53 @@ test("guessVideoContentType maps common video extensions", () => {
   assert.equal(guessVideoContentType("clip.MP4"), "video/mp4");
   assert.equal(guessVideoContentType("notes.txt"), null);
   assert.equal(guessVideoContentType("no-extension"), null);
+});
+
+test("ignored Range responses do not advertise random access", () => {
+  assert.equal(shouldForwardAcceptRanges("bytes=100-", 200), false);
+  assert.equal(shouldForwardAcceptRanges("bytes=100-", 206), true);
+  assert.equal(shouldForwardAcceptRanges("bytes=100-", 416), true);
+  assert.equal(shouldForwardAcceptRanges(null, 200), true);
+});
+
+test("stream headers preserve framing and sanitize ignored ranges", () => {
+  const target = new URL("http://172.16.50.14/Movie/My%20Movie.mkv");
+  const partial = new Response(null, {
+    status: 206,
+    headers: {
+      "Content-Length": "1",
+      "Content-Range": "bytes 0-0/1000",
+      "Accept-Ranges": "bytes",
+    },
+  });
+  const partialHeaders = createLocalStreamHeaders(partial, target, "bytes=0-0");
+  assert.equal(partialHeaders.get("content-length"), "1");
+  assert.equal(partialHeaders.get("content-range"), "bytes 0-0/1000");
+  assert.equal(partialHeaders.get("accept-ranges"), "bytes");
+  assert.equal(partialHeaders.get("content-type"), "video/x-matroska");
+
+  const ignored = new Response(null, {
+    status: 200,
+    headers: {
+      "Content-Length": "1000",
+      "Content-Range": "bytes 0-0/*",
+      "Accept-Ranges": "bytes",
+    },
+  });
+  const ignoredHeaders = createLocalStreamHeaders(ignored, target, "bytes=0-0", true);
+  assert.equal(ignoredHeaders.get("content-length"), "1000");
+  assert.equal(ignoredHeaders.get("content-range"), null);
+  assert.equal(ignoredHeaders.get("accept-ranges"), null);
+  assert.match(ignoredHeaders.get("content-disposition") || "", /My%20Movie\.mkv/);
+  assert.equal(localStreamFileName("/bad%"), "bad%");
+  assert.equal(localStreamFileName("/"), "video");
+
+  const staleFullResponse = createLocalStreamHeaders(new Response(null, {
+    status: 200,
+    headers: { "Content-Range": "bytes 0-0/1000", "Accept-Ranges": "bytes" },
+  }), target, null);
+  assert.equal(staleFullResponse.get("content-range"), null);
+  assert.equal(staleFullResponse.get("accept-ranges"), "bytes");
 });
 
 test("stream URLs unwrap and stay on DhakaFLIX", () => {
