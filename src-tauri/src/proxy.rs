@@ -225,9 +225,9 @@ pub async fn local_list(
 
 fn has_unsupported_content_encoding(headers: &HeaderMap) -> bool {
     headers.get(header::CONTENT_ENCODING).is_some_and(|value| {
-        value
+        !value
             .to_str()
-            .is_none_or(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
+            .is_ok_and(|encoding| encoding.trim().eq_ignore_ascii_case("identity"))
     })
 }
 
