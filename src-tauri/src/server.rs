@@ -28,7 +28,6 @@ pub struct AppState {
     pub web_dir: Arc<PathBuf>,
     pub catalog: Arc<Catalog>,
     pub tmdb: Arc<Tmdb>,
-    pub client: reqwest::Client,
     pub proxy_client: reqwest::Client,
 }
 
@@ -66,8 +65,7 @@ pub fn build_router(web_dir: PathBuf) -> (Router, AppState) {
         });
     let state = AppState {
         catalog: Arc::new(Catalog::new(&web_dir)),
-        tmdb: Arc::new(Tmdb::with_metadata_path(client.clone(), metadata_path)),
-        client,
+        tmdb: Arc::new(Tmdb::with_metadata_path(client, metadata_path)),
         proxy_client,
         web_dir: Arc::new(web_dir),
     };

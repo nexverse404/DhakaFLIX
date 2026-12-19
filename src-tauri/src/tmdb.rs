@@ -511,10 +511,6 @@ impl Tmdb {
 
     /// List endpoints use the local snapshot when no key is configured. This
     /// is a local catalog listing, not a claim of live TMDb trending data.
-    pub async fn list(&self, path: &str, media_type: Option<&str>) -> Result<Vec<Value>, String> {
-        Ok(self.list_with_source(path, media_type).await?.0)
-    }
-
     pub async fn list_with_source(
         &self,
         path: &str,
