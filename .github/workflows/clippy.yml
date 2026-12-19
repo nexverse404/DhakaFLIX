@@ -70,10 +70,11 @@ jobs:
         run: |
           set +e
           CARGO_TERM_COLOR=never cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings > /tmp/desktop-clippy.log 2>&1
-          debug_status=$?
-          CARGO_TERM_COLOR=never cargo clippy --locked --release --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings >> /tmp/desktop-clippy.log 2>&1
-          release_status=$?
-          status=$((debug_status != 0 ? debug_status : release_status))
+          status=$?
+          if [ "$status" -eq 0 ]; then
+            CARGO_TERM_COLOR=never cargo clippy --locked --release --manifest-path src-tauri/Cargo.toml --all-targets --message-format short -- -D warnings >> /tmp/desktop-clippy.log 2>&1
+            status=$?
+          fi
           if [ "$status" -ne 0 ]; then
             # Keep the complete tail together: matching "error" also matches
             # downloaded crate names such as serde_path_to_error.
